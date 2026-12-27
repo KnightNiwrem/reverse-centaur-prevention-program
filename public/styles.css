@@ -180,6 +180,33 @@ h2[tabindex="-1"]:focus:not(:focus-visible) {
     repeat-x left bottom;
 }
 
+/* Out-of-date page: stays in reach however far the page is scrolled */
+
+.stale-banner {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem var(--gap);
+  margin-top: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--card);
+  border: 2px solid var(--terracotta);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-weight: 600;
+}
+
+.stale-banner[hidden] {
+  display: none;
+}
+
+.stale-banner p {
+  margin: 0;
+}
+
 /* Layout: one column on phones, two on desktop */
 
 .layout {
@@ -713,8 +740,14 @@ summary h2 {
   border-color: var(--sage);
 }
 
-.badge[data-mode="fallback_offline"] {
+.badge[data-mode="fallback_offline"],
+.badge[data-mode="demo_scripted"],
+.badge[data-mode="unavailable"] {
   border-style: dashed;
+}
+
+.badge[data-mode="deterministic_safety"] {
+  border: 2px solid var(--amber);
 }
 
 .tab-list {
@@ -877,6 +910,24 @@ summary h2 {
   white-space: pre-line;
 }
 
+/* Urgent guidance: unmissable, without alarm colours */
+.coach-turn[data-distress="acute_crisis"],
+.safety-notice {
+  border: 3px solid var(--amber);
+}
+
+.safety-notice {
+  margin-top: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  background: var(--selected);
+  border-radius: 12px;
+  font-weight: 600;
+}
+
+.coach-turn .safety-notice p {
+  margin: 0;
+}
+
 .badge-saved {
   border-color: var(--sage);
 }
@@ -998,7 +1049,8 @@ summary h2 {
   background: rgb(11 13 18 / 70%);
 }
 
-.lullaby[data-phase="consent"] {
+.lullaby[data-phase="consent"],
+.lullaby[data-phase="failed"] {
   width: min(28rem, calc(100% - 1.5rem));
   padding: 1.5rem;
   border: 1px solid var(--line);

@@ -8,8 +8,9 @@ const SLEEP_TIMER_SECONDS = 90;
 const FADE_OUT_SECONDS = 4;
 const TICK_MS = 100;
 const VERSE_DELAY_SECONDS = 2.5;
-/** Only audio served by this app is played. */
-const AUDIO_PATH_PREFIX = '/api/audio/';
+/** Only audio served by this app is played: generated narration, or the demo's recording. */
+const GENERATED_AUDIO_PREFIX = '/api/audio/';
+const DEMO_AUDIO_PATH = '/demo-lullaby.mp3';
 
 const LANTERN_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 160" aria-hidden="true">' +
@@ -39,6 +40,8 @@ const browserClock: LullabyClock = {
 
 interface LullabyDependencies {
   onActiveChange(active: boolean): void;
+  /** Reloads the page's data after the server says the profile on screen is out of date. */
+  onRefreshView(): void;
   clock?: LullabyClock;
 }
 
@@ -49,6 +52,10 @@ export interface LullabyOverlay {
   /** Asks for consent. Nothing is fetched or played until the user picks how to begin. */
   open(): void;
   close(): void;
+}
+
+function isTrustedAudioPath(path: string): boolean {
+  return path.startsWith(GENERATED_AUDIO_PREFIX) || path === DEMO_AUDIO_PATH;
 }
 
 function formatCountdown(seconds: number): string {
@@ -109,7 +116,10 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
 
   const stopButton = () => button('Stop & close', close, { class: 'button lullaby-stop' });
 
-  function showPhase(phase: 'consent' | 'playing' | 'settled', ...children: HTMLElement[]): void {
+  function showPhase(
+    phase: 'consent' | 'failed' | 'playing' | 'settled',
+    ...children: HTMLElement[]
+  ): void {
     element.dataset.phase = phase;
     element.replaceChildren(...children);
   }
@@ -137,6 +147,42 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
     title.focus();
   }
 
+  /** Reports why there is no lullaby, and offers only choices that can still work. */
+  function showFailure(error: ApiError, includeAudio: boolean): void {
+    let recovery: HTMLButtonElement | null = null;
+    if (error.code === 'profile_changed') {
+      recovery = button(
+        'Refresh view',
+        () => {
+          close();
+          dependencies.onRefreshView();
+        },
+        { class: 'button button-primary' },
+      );
+    } else if (includeAudio) {
+      recovery = button('Continue in quiet text mode', () => void begin(false), {
+        class: 'button button-primary',
+      });
+    }
+    const title = el('h2', { tabindex: -1 }, 'No lullaby yet');
+    showPhase(
+      'failed',
+      el(
+        'div',
+        { class: 'lullaby-consent' },
+        title,
+        el('p', { role: 'alert' }, error.message),
+        el(
+          'div',
+          { class: 'actions' },
+          recovery,
+          button('Dismiss', close, { class: 'button button-quiet' }),
+        ),
+      ),
+    );
+    title.focus();
+  }
+
   async function begin(includeAudio: boolean): Promise<void> {
     session += 1;
     const thisSession = session;
@@ -150,7 +196,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
         throw error;
       }
       if (thisSession === session) {
-        waiting.textContent = `No lullaby tonight: ${error.message} The stable is still dark.`;
+        showFailure(error, includeAudio);
       }
       return;
     }
@@ -202,7 +248,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
       notice.textContent = `${reason} The words work just as well.`;
     }
 
-    if (includeAudio && lullaby.audioUrl?.startsWith(AUDIO_PATH_PREFIX)) {
+    if (includeAudio && lullaby.audioUrl && isTrustedAudioPath(lullaby.audioUrl)) {
       // No `loop`: the track is heard once.
       const player = el('audio', { src: lullaby.audioUrl, preload: 'auto' });
       chosenVolume = LULLABY_VOLUME.initial;

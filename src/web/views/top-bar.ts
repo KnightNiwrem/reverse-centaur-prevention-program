@@ -20,6 +20,7 @@ const CONNECTOR_BADGES: Record<ConnectorSourceMode, string> = {
   sprites_gateway: 'Exa gateway',
   direct_api: 'Exa direct',
   fallback_offline: 'Offline',
+  demo_scripted: 'Scripted demo',
 };
 
 export function createTopBar(actions: TopBarActions): View {

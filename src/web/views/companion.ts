@@ -1,7 +1,7 @@
 import type { BedtimeContentResult, ExaCitation, ExaResearchResult } from '../../domain/types.ts';
 import { api } from '../api.ts';
 import { button, el, externalLink, field, runOnce, statusLine } from '../dom.ts';
-import { allowsMareCameo } from '../display-rules.ts';
+import { allowsMareCameo, isAcuteCrisis } from '../display-rules.ts';
 import { SOURCE_MODE_LABELS } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
 import { mareCameoCard } from './mare-cameo.ts';
@@ -283,6 +283,7 @@ export function createCompanion(dependencies: CompanionDependencies): CompanionV
           tabSet.select('bedtime');
         }
       }
+      lullabyButton.hidden = isAcuteCrisis(next.dashboard.coachHistory);
       // A cameo already on screen leaves as soon as the mood no longer allows it.
       if (!mareIsAllowed()) {
         mareSlot.replaceChildren();

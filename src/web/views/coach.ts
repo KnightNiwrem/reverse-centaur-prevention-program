@@ -1,16 +1,38 @@
-import type { CoachMessageResult, CoachTurn } from '../../domain/types.ts';
+import type {
+  CoachMessageResult,
+  CoachSourceMode,
+  CoachTurn,
+  DashboardState,
+  ProviderConnectionMode,
+} from '../../domain/types.ts';
 import { api, createClientRequestIds } from '../api.ts';
 import { allowsMareCameo } from '../display-rules.ts';
 import { button, el, runOnce, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
 import { mareCameoCard } from './mare-cameo.ts';
 
-export const COACH_SCENARIOS = [
-  'My coding agent is still working',
-  'I just had a 2 a.m. startup idea',
-  "Can't switch my brain off",
-  'Rough night — not by choice',
-];
+export const COACH_SCENARIOS = {
+  day: [
+    'Review my Morning Inbox',
+    "Plan tonight's wind-down",
+    'How to handle recurring insomnia',
+    'Rough night — not by choice',
+  ],
+  night: [
+    'My coding agent is still working',
+    'I just had a 2 a.m. startup idea',
+    "Can't switch my brain off",
+    'Rough night — not by choice',
+  ],
+};
+
+const PLACEHOLDERS = {
+  day: 'Ask about sleep, habits, or your Morning Inbox',
+  night: 'What is keeping you up?',
+};
+
+/** Shown when a reply or connector does not name its model. */
+const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
 
 /** The card stays a short exchange, never a chat wall. */
 const VISIBLE_TURNS = 3;
@@ -25,6 +47,47 @@ export interface CoachView extends View {
   showReply(result: CoachMessageResult): void;
 }
 
+/** Says who wrote the latest reply, or, before there is one, who would write the next. */
+function provenance(
+  latest: CoachTurn | undefined,
+  { demoActive, connectors }: DashboardState,
+): { label: string; mode: CoachSourceMode | ProviderConnectionMode } {
+  switch (latest?.sourceMode) {
+    case 'sprites_gateway':
+    case 'direct_api':
+      return {
+        label: `OpenAI · ${latest.providerModel ?? DEFAULT_OPENAI_MODEL}`,
+        mode: latest.sourceMode,
+      };
+    case 'demo_scripted':
+      return { label: 'Scripted Demo', mode: 'demo_scripted' };
+    case 'deterministic_safety':
+      return { label: 'Safety Guidance (Offline)', mode: 'deterministic_safety' };
+    default: {
+      if (demoActive) {
+        return { label: 'Scripted Demo', mode: 'demo_scripted' };
+      }
+      const { configured, model, mode } = connectors.llm;
+      return configured
+        ? { label: `OpenAI Ready · ${model ?? DEFAULT_OPENAI_MODEL}`, mode }
+        : { label: 'OpenAI Unavailable', mode: 'unavailable' };
+    }
+  }
+}
+
+/** Urgent guidance that came with a reply, kept apart from the conversation so it stands out. */
+function safetyAlert({ safetyNotice, providerError }: CoachMessageResult): HTMLElement | null {
+  if (!safetyNotice && !providerError) {
+    return null;
+  }
+  return el(
+    'div',
+    { class: 'safety-notice', role: 'alert' },
+    safetyNotice && el('p', {}, safetyNotice),
+    providerError && el('p', { class: 'hint' }, providerError),
+  );
+}
+
 export function createCoachView(dependencies: CoachDependencies): CoachView {
   const heading = el('h2', {}, 'Stablekeeper coach');
   const sourceBadge = el('span', { class: 'badge coach-source' });
@@ -34,11 +97,11 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     maxlength: 500,
     autocomplete: 'off',
     'aria-label': 'Message the stablekeeper',
-    placeholder: 'What is keeping you up?',
   });
   const send = el('button', { type: 'submit', class: 'button button-primary' }, 'Send');
   const form = el('form', { novalidate: true, class: 'coach-form' }, input, send);
   const status = statusLine();
+  const scenarioChips = el('div', { class: 'chip-group coach-scenarios' });
   const requestIds = createClientRequestIds();
 
   let model: ViewModel | null = null;
@@ -46,6 +109,7 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
   let dismissedCameoTurnId: string | null = null;
   /** What the list was last built from, so unrelated renders are not announced again. */
   let renderedState: string | null = null;
+  let renderedPeriod: keyof typeof COACH_SCENARIOS | null = null;
 
   function sendMessage(message: string): void {
     // The send button is the single in-flight guard for typed messages and scenario chips alike.
@@ -88,7 +152,12 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
         }),
       );
     }
-    if (turn.recommendProfessionalSupport) {
+    const safety = latestReply?.turn.id === turn.id ? safetyAlert(latestReply) : null;
+    if (safety) {
+      elements.push(safety);
+    }
+    // A sleep specialist is the wrong referral when someone is in immediate danger.
+    if (turn.recommendProfessionalSupport && turn.distressLevel !== 'acute_crisis') {
       elements.push(
         el(
           'p',
@@ -110,7 +179,7 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
   function turnEntry(turn: CoachTurn, attached: HTMLElement[]): HTMLElement {
     return el(
       'li',
-      { class: 'coach-turn', 'data-role': turn.role },
+      { class: 'coach-turn', 'data-role': turn.role, 'data-distress': turn.distressLevel },
       el('p', { class: 'eyebrow' }, turn.role === 'user' ? 'You' : 'Stablekeeper'),
       el('p', { class: 'coach-content' }, turn.content),
       turn.role === 'assistant' &&
@@ -124,12 +193,14 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     if (!model) {
       return;
     }
-    const { coachHistory, connectors, profile } = model.dashboard;
+    const { coachHistory, profile } = model.dashboard;
     const turns = coachHistory.slice(-VISIBLE_TURNS);
     // Cameos, referrals and offers belong to the newest reply only, so none is ever repeated.
     const latest = turns.findLast((turn) => turn.role === 'assistant');
+    const acuteCrisis = latest?.distressLevel === 'acute_crisis';
     const cameoAllowed =
       latest !== undefined &&
+      !acuteCrisis &&
       latest.id !== dismissedCameoTurnId &&
       allowsMareCameo({
         distressed: model.distressed || latest.tone === 'compassionate',
@@ -138,19 +209,21 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
       });
     const offerLullaby =
       latest !== undefined &&
+      !acuteCrisis &&
       (latest.offerLullaby ||
         (latestReply?.turn.id === latest.id &&
           latestReply.suggestedAction === 'operation_lullaby'));
 
-    const isLive = latest ? latest.sourceMode !== 'fallback_offline' : connectors.llm.configured;
-    sourceBadge.textContent = isLive
-      ? connectors.llm.detail.includes('gpt-6.1-terra')
-        ? 'Live Coach · GPT-6.1 Terra'
-        : 'Live AI Coach'
-      : 'Local Stablekeeper';
-    sourceBadge.dataset.mode = isLive ? 'direct_api' : 'fallback_offline';
+    const { label, mode } = provenance(latest, model.dashboard);
+    sourceBadge.textContent = label;
+    sourceBadge.dataset.mode = mode;
 
-    const state = JSON.stringify([turns.map((turn) => turn.id), cameoAllowed, offerLullaby]);
+    const state = JSON.stringify([
+      turns.map((turn) => turn.id),
+      cameoAllowed,
+      offerLullaby,
+      latestReply?.turn.id,
+    ]);
     if (state === renderedState) {
       return;
     }
@@ -174,18 +247,25 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     renderTurns();
   }
 
+  function renderScenarios(period: keyof typeof COACH_SCENARIOS): void {
+    if (period === renderedPeriod) {
+      return;
+    }
+    renderedPeriod = period;
+    input.setAttribute('placeholder', PLACEHOLDERS[period]);
+    scenarioChips.replaceChildren(
+      ...COACH_SCENARIOS[period].map((scenario) =>
+        button(scenario, () => sendMessage(scenario), { class: 'chip-button' }),
+      ),
+    );
+  }
+
   const element = el(
     'section',
     { class: 'card coach-card' },
     el('div', { class: 'card-heading' }, heading, sourceBadge),
     turnList,
-    el(
-      'div',
-      { class: 'chip-group coach-scenarios' },
-      ...COACH_SCENARIOS.map((scenario) =>
-        button(scenario, () => sendMessage(scenario), { class: 'chip-button' }),
-      ),
-    ),
+    scenarioChips,
     form,
     status.element,
   );
@@ -195,6 +275,7 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     render(next) {
       model = next;
       heading.textContent = next.nightMode ? 'Stablekeeper wind-down coach' : 'Stablekeeper coach';
+      renderScenarios(next.nightMode ? 'night' : 'day');
       renderTurns();
     },
     showReply,

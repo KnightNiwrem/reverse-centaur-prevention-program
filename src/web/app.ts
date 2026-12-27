@@ -7,9 +7,15 @@ import type {
   SleepReport,
   UserProfile,
 } from '../domain/types.ts';
-import { ApiError, api } from './api.ts';
-import { calendarDateIn, clockTimeIn, isDistressed, resolveNightMode } from './display-rules.ts';
-import { button, el, scrollToElement, statusLine } from './dom.ts';
+import { ApiError, api, type ResetResult } from './api.ts';
+import {
+  calendarDateIn,
+  clockTimeIn,
+  isAcuteCrisis,
+  isDistressed,
+  resolveNightMode,
+} from './display-rules.ts';
+import { button, el, runOnce, scrollToElement, statusLine } from './dom.ts';
 import type { DisplayPreferences, View, ViewModel } from './view.ts';
 import { createAvatarHero } from './views/avatar-hero.ts';
 import { createCheckInView } from './views/check-in.ts';
@@ -47,7 +53,10 @@ interface StableData {
 }
 
 async function loadStableData(): Promise<StableData> {
-  const [dashboard, { reports }] = await Promise.all([api.getDashboard(), api.getSleepReports()]);
+  // The dashboard comes last: receiving it binds later writes to its profile, so no other request
+  // may keep it off the screen.
+  const { reports } = await api.getSleepReports();
+  const dashboard = await api.getDashboard();
   return { dashboard, reports };
 }
 
@@ -70,6 +79,27 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   let highlighted: HTMLElement | null = null;
   let preferenceSaves = Promise.resolve();
   const pageStatus = statusLine();
+  const staleStatus = statusLine();
+  const staleBanner = el(
+    'div',
+    { class: 'stale-banner', role: 'alert', hidden: true },
+    el('p', {}, 'Your active profile or demo state changed in another view. Refresh to continue.'),
+    button('Refresh view', (trigger) => void runOnce(trigger, staleStatus, refresh), {
+      class: 'button button-primary',
+    }),
+    staleStatus.element,
+  );
+
+  /** Keeps writes bound to what is on screen, whatever was fetched and then set aside. */
+  function bindDisplayedProfile(): void {
+    api.setProfileContext(dashboard.profile.id, dashboard.profileRevision);
+  }
+
+  function showStaleProfile(): void {
+    // A modal dialog would hide the banner.
+    cards.memoryPrivacy.element.close();
+    staleBanner.hidden = false;
+  }
 
   function currentPreferences(): DisplayPreferences {
     const { nightModeOverride, festiveSweater } = chosenPreferences ?? dashboard.profile;
@@ -90,7 +120,8 @@ function startApp(root: HTMLElement, initialData: StableData): void {
       reports,
       preferences,
       nightMode,
-      distressed: isDistressed(recentReports[0], latestFeedback),
+      distressed:
+        isDistressed(recentReports[0], latestFeedback) || isAcuteCrisis(dashboard.coachHistory),
       quietClosure: lullaby.active || (closedTonight && nightMode),
       nightFeedback: latestFeedback && {
         feedback: latestFeedback,
@@ -107,12 +138,16 @@ function startApp(root: HTMLElement, initialData: StableData): void {
 
   /** Puts fetched data on the page, starting the cards afresh when the profile has changed. */
   function adopt(data: StableData): void {
-    const profileChanged = data.dashboard.profile.id !== dashboard.profile.id;
+    // A new revision means the same profile was reseeded or erased.
+    const profileChanged =
+      data.dashboard.profile.id !== dashboard.profile.id ||
+      data.dashboard.profileRevision !== dashboard.profileRevision;
     if (data.dashboard.todayLocalDate !== dashboard.todayLocalDate) {
       updatedEarlierDate = null;
       closedTonight = false;
     }
     ({ dashboard, reports } = data);
+    bindDisplayedProfile();
     if (profileChanged) {
       startAfresh();
     }
@@ -126,6 +161,8 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     updatedEarlierDate = null;
     closedTonight = false;
     pageStatus.clear();
+    staleStatus.clear();
+    staleBanner.hidden = true;
     cards = createCards();
     mountCards();
   }
@@ -137,6 +174,18 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     // A slower, older response must not overwrite a newer one.
     if (thisRefresh === latestRefresh) {
       adopt(fetched);
+    } else {
+      bindDisplayedProfile();
+    }
+  }
+
+  /** Fills in the nights older than those a dashboard carries. */
+  async function loadFullHistory(): Promise<void> {
+    const thisRefresh = latestRefresh;
+    const { reports: allReports } = await api.getSleepReports();
+    if (thisRefresh === latestRefresh) {
+      reports = allReports;
+      render();
     }
   }
 
@@ -203,14 +252,19 @@ function startApp(root: HTMLElement, initialData: StableData): void {
 
   async function onCoachReply(result: CoachMessageResult): Promise<void> {
     // A reply for the other profile must not appear after entering or leaving the demo.
-    if (result.turn.profileId !== dashboard.profile.id) {
+    if (
+      result.profileId !== dashboard.profile.id ||
+      result.profileRevision !== dashboard.profileRevision
+    ) {
       return;
     }
     dashboard = { ...dashboard, coachHistory: result.history };
+    // Someone who needs urgent help is never sent to bed.
     const closes =
-      result.capturedIdea !== null ||
-      result.suggestedAction === 'goodnight' ||
-      result.suggestedAction === 'park_idea';
+      result.suggestedAction !== 'urgent_support' &&
+      (result.capturedIdea !== null ||
+        result.suggestedAction === 'goodnight' ||
+        result.suggestedAction === 'park_idea');
     if (closes) {
       closeTonight();
     } else {
@@ -228,10 +282,11 @@ function startApp(root: HTMLElement, initialData: StableData): void {
 
   async function onDemoStep(response: DemoStepResponse): Promise<void> {
     latestRefresh += 1;
-    const { reports: demoReports } = await api.getSleepReports();
     const { beat, coachResult, researchResult, bedtimeResult } = response;
+    // Shown at once: writes are already bound to this beat.
     dashboard = response.dashboard;
-    reports = demoReports;
+    reports = dashboard.recentReports;
+    bindDisplayedProfile();
     // Each beat is its own scene: nothing from the previous one may linger.
     startAfresh();
     if (coachResult && !dashboard.coachHistory.some((turn) => turn.id === coachResult.turn.id)) {
@@ -252,12 +307,24 @@ function startApp(root: HTMLElement, initialData: StableData): void {
       cards.coach.showReply(coachResult);
     }
     highlighted = researchResult || bedtimeResult ? cards.companion.element : cards.coach.element;
+    await loadFullHistory();
   }
 
   async function onDemoExit(restored: DashboardState): Promise<void> {
     latestRefresh += 1;
-    const { reports: restoredReports } = await api.getSleepReports();
-    adopt({ dashboard: restored, reports: restoredReports });
+    adopt({ dashboard: restored, reports: restored.recentReports });
+    await loadFullHistory();
+  }
+
+  async function onReset({ scope, dashboard: emptied }: ResetResult): Promise<void> {
+    if (scope === 'local') {
+      // Start from a blank page so no erased text lingers in any form or result.
+      window.location.reload();
+      return;
+    }
+    latestRefresh += 1;
+    adopt({ dashboard: emptied, reports: emptied.recentReports });
+    pageStatus.show('The simulated demo session was reset. Your personal data was not touched.');
   }
 
   /** The cards showing one profile's data. They are rebuilt when that profile changes. */
@@ -279,13 +346,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
         cards.hero.reveal();
       },
     });
-    const memoryPrivacy = createMemoryPrivacyView({
-      onChanged: refresh,
-      async onReset() {
-        // Start from a blank page so no erased text lingers in any form or result.
-        window.location.reload();
-      },
-    });
+    const memoryPrivacy = createMemoryPrivacyView({ onChanged: refresh, onReset });
     const ideaInbox = createIdeaInbox({ onCaptured: closeTonight, onChanged: refresh });
     const coach = createCoachView({ onReply: onCoachReply, openLullaby: () => lullaby.open() });
     const companion = createCompanion({ openLullaby: () => lullaby.open() });
@@ -303,6 +364,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   }
 
   const lullaby = createLullabyOverlay({
+    onRefreshView: refreshInBackground,
     onActiveChange(active) {
       if (active) {
         closeTonight();
@@ -392,7 +454,10 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   }
 
   wideLayout.addEventListener('change', () => arrangeCards(viewModel().nightMode));
+  bindDisplayedProfile();
+  api.onProfileChanged(showStaleProfile);
   root.replaceChildren(
+    staleBanner,
     topBar.element,
     demoBar.element,
     pageStatus.element,

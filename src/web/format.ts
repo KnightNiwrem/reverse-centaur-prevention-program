@@ -42,6 +42,7 @@ export const SOURCE_MODE_LABELS: Record<ConnectorSourceMode, string> = {
   sprites_gateway: 'Exa via Sprites Connector',
   direct_api: 'Exa Direct',
   fallback_offline: 'Offline Fallback',
+  demo_scripted: 'Simulated Demo Script',
 };
 
 export function formatDuration(totalMinutes: number): string {

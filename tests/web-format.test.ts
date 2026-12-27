@@ -6,6 +6,7 @@ import {
   isSafeHttpUrl,
   isValidTimeZone,
   parseDurationMinutes,
+  SOURCE_MODE_LABELS,
 } from '../src/web/format.ts';
 
 describe('sleep and score formatting', () => {
@@ -16,6 +17,12 @@ describe('sleep and score formatting', () => {
     expect(formatScoreChange(-2000)).toBe('−20.00');
     expect(formatScoreChange(1643)).toBe('+16.43');
     expect(formatScoreChange(0)).toBe('held steady');
+  });
+});
+
+describe('connector source labels', () => {
+  test('a scripted demo result is never presented as a live source', () => {
+    expect(SOURCE_MODE_LABELS.demo_scripted).toBe('Simulated Demo Script');
   });
 });
 

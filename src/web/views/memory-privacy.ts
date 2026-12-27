@@ -1,13 +1,31 @@
-import type { AgentMemory } from '../../domain/types.ts';
-import { api } from '../api.ts';
+import type { AgentMemory, ConnectorStatusSummary, DashboardState } from '../../domain/types.ts';
+import { api, type ResetResult } from '../api.ts';
 import { button, el, field, runOnce, statusLine } from '../dom.ts';
 import { MEMORY_CATEGORY_LABELS, SOURCE_MODE_LABELS } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
 
 interface MemoryPrivacyDependencies {
   onChanged(): Promise<void>;
-  onReset(): Promise<void>;
+  onReset(result: ResetResult): Promise<void>;
 }
+
+/** The wording of the danger zone, which must say whose data is about to go. */
+const RESET_COPY = {
+  demo: {
+    heading: 'Reset simulated demo data',
+    explanation:
+      'Clears only this simulated demo session. Your personal sleep data is never touched.',
+    confirmation: 'I understand, reset this demo session',
+    action: 'Reset Demo Data',
+  },
+  personal: {
+    heading: 'Erase personal data',
+    explanation:
+      'Deletes your settings, check-ins, ideas, memories and coach conversations. This cannot be undone.',
+    confirmation: 'I understand, erase all of my data',
+    action: 'Reset All Personal Data',
+  },
+};
 
 export interface MemoryPrivacyView extends View {
   element: HTMLDialogElement;
@@ -30,6 +48,21 @@ function categorySelect(selected: AgentMemory['category']): HTMLSelectElement {
   return select;
 }
 
+function languageModelStatus({
+  configured,
+  model,
+  reasoningEffort,
+  detail,
+}: ConnectorStatusSummary['llm']): string {
+  if (!configured) {
+    return `Not connected. ${detail}`;
+  }
+  const settings = [model, reasoningEffort && `${reasoningEffort} reasoning effort`]
+    .filter(Boolean)
+    .join(', ');
+  return `OpenAI Responses API${settings ? ` (${settings})` : ''}. ${detail}`;
+}
+
 /** What the agent remembers, where data goes, and how to erase it. */
 export function createMemoryPrivacyView(
   dependencies: MemoryPrivacyDependencies,
@@ -38,6 +71,7 @@ export function createMemoryPrivacyView(
   const memoryList = el('ul', { class: 'entry-list' });
   const memoryStatus = statusLine();
   const resetStatus = statusLine();
+  let dashboard: DashboardState | null = null;
   let memories: AgentMemory[] = [];
   let editingId: string | null = null;
 
@@ -150,14 +184,17 @@ export function createMemoryPrivacyView(
 
   const resetConfirmation = el('input', { type: 'checkbox' });
   const resetButton = button(
-    'Reset All Data',
+    RESET_COPY.personal.action,
     (trigger) => {
       void runOnce(trigger, resetStatus, async () => {
-        await api.resetAllData();
+        if (!dashboard) {
+          return;
+        }
+        const result = await api.resetAllData(dashboard.profile.id, dashboard.profileRevision);
         editingId = null;
         resetConfirmation.checked = false;
         element.close();
-        await dependencies.onReset();
+        await dependencies.onReset(result);
       }).then(() => {
         trigger.disabled = !resetConfirmation.checked;
       });
@@ -168,6 +205,9 @@ export function createMemoryPrivacyView(
     resetButton.disabled = !resetConfirmation.checked;
   });
 
+  const resetHeading = el('h3', {});
+  const resetExplanation = el('p', {});
+  const resetConfirmationLabel = el('span', {});
   const heading = el('h2', { id: 'privacy-heading' }, 'Memory & privacy');
   const element = el(
     'dialog',
@@ -186,22 +226,21 @@ export function createMemoryPrivacyView(
     el(
       'section',
       { class: 'danger-zone' },
-      el('h3', {}, 'Erase everything'),
-      el(
-        'p',
-        {},
-        'Deletes your settings, check-ins, ideas, memories and coach conversations. This cannot be undone.',
-      ),
-      el(
-        'label',
-        { class: 'checkbox' },
-        resetConfirmation,
-        el('span', {}, 'I understand, erase all of my data'),
-      ),
+      resetHeading,
+      resetExplanation,
+      el('label', { class: 'checkbox' }, resetConfirmation, resetConfirmationLabel),
       el('div', { class: 'actions' }, resetButton),
       resetStatus.element,
     ),
   );
+
+  function renderDangerZone(demoActive: boolean): void {
+    const copy = RESET_COPY[demoActive ? 'demo' : 'personal'];
+    resetHeading.textContent = copy.heading;
+    resetExplanation.textContent = copy.explanation;
+    resetConfirmationLabel.textContent = copy.confirmation;
+    resetButton.textContent = copy.action;
+  }
 
   function renderPolicies({ dashboard }: ViewModel): void {
     const { privacy, connectors } = dashboard;
@@ -209,13 +248,10 @@ export function createMemoryPrivacyView(
       ['Stored', 'Settings, sleep check-ins, ideas, memories and coach conversations.'],
       ['Where', privacy.storageLocation],
       ['Sent to Exa', privacy.outboundExaPolicy],
-      ['Sent to a language model', privacy.outboundLlmPolicy],
+      ['Sent to OpenAI', privacy.outboundLlmPolicy],
       ['Fonts', 'This page requests its typefaces from Google Fonts.'],
       ['Exa connection', `${SOURCE_MODE_LABELS[connectors.exa.mode]}. ${connectors.exa.detail}`],
-      [
-        'Language model',
-        `${connectors.llm.configured ? 'Connected' : 'Not connected'}. ${connectors.llm.detail}`,
-      ],
+      ['OpenAI connection', languageModelStatus(connectors.llm)],
       [
         'Narration voice',
         `${connectors.tts.configured ? 'Connected' : 'Not connected'}. ${connectors.tts.detail}`,
@@ -229,6 +265,8 @@ export function createMemoryPrivacyView(
   return {
     element,
     render(model) {
+      dashboard = model.dashboard;
+      renderDangerZone(dashboard.demoActive);
       memories = model.dashboard.memories;
       renderPolicies(model);
       // Rebuilding the list would discard an edit in progress.

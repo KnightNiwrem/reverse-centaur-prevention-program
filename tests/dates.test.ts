@@ -3,6 +3,7 @@ import {
   isValidTimeZone,
   localDate,
   localTime,
+  resolveCoachTimeContext,
   isValidLocalDate,
   isInBedtimeWindow,
   isInWindDownWindow,
@@ -107,4 +108,42 @@ test('wind-down starts one wall-clock hour before bed, including midnight wrap a
     '2026-11-01T06:30Z',
   ])
     expect(isInWindDownWindow(new Date(instant), 'America/New_York', '02:30', '04:00')).toBeTrue();
+});
+
+test('explicit coach modes outrank request flags, preferences and overnight or daytime windows', () => {
+  const profile = {
+    timezone: 'UTC',
+    bedtimeStart: '23:00',
+    bedtimeEnd: '07:00',
+    nightModeOverride: 'auto' as const,
+  };
+  const day = new Date('2026-12-27T14:00Z');
+  const night = new Date('2026-12-27T01:00Z');
+  const lead = new Date('2026-12-27T22:00Z');
+  expect(resolveCoachTimeContext(profile, lead)).toMatchObject({
+    inBedtimeWindow: false,
+    inWindDownWindow: true,
+    isNightContext: true,
+  });
+  expect(resolveCoachTimeContext(profile, day).isNightContext).toBeFalse();
+  expect(resolveCoachTimeContext(profile, night).isNightContext).toBeTrue();
+  for (const mode of ['wind_down', 'bedtime_companion'] as const)
+    expect(resolveCoachTimeContext(profile, day, mode, false)).toMatchObject({
+      effectiveMode: mode,
+      isNightContext: true,
+      allowBedtimeClosure: true,
+    });
+  expect(resolveCoachTimeContext(profile, night, 'morning', true)).toMatchObject({
+    isNightContext: false,
+    allowBedtimeClosure: false,
+  });
+  const forceDay = { ...profile, nightModeOverride: 'day' as const };
+  const forceNight = { ...profile, nightModeOverride: 'night' as const };
+  expect(resolveCoachTimeContext(forceDay, night).isNightContext).toBeFalse();
+  expect(resolveCoachTimeContext(forceNight, day).isNightContext).toBeTrue();
+  expect(resolveCoachTimeContext(forceDay, day, 'auto', true).isNightContext).toBeTrue();
+  expect(resolveCoachTimeContext(forceNight, night, 'auto', false).isNightContext).toBeFalse();
+  const shift = { ...profile, bedtimeStart: '08:00', bedtimeEnd: '16:00' };
+  expect(resolveCoachTimeContext(shift, day).isNightContext).toBeTrue();
+  expect(resolveCoachTimeContext(shift, night).isNightContext).toBeFalse();
 });

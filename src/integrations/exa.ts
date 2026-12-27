@@ -266,14 +266,16 @@ const originalStory: BedtimeContentResult = {
 };
 
 type Connection = { mode: 'direct_api' | 'sprites_gateway'; base: string };
+type ExaCache = Pick<SleepDatabase, 'getCachedExa' | 'setCachedExa'>;
 type ResearchOptions = {
+  cache?: ExaCache;
   distressMode?: boolean;
   playfulMode?: boolean;
   forceCameo?: boolean;
   postClosureOrLullaby?: boolean;
 };
 type ClientOptions = {
-  db?: Pick<SleepDatabase, 'getCachedExa' | 'setCachedExa' | 'revision'>;
+  db?: ExaCache;
   env?: { EXA_GATEWAY_BASE_URL?: string; EXA_API_KEY?: string };
   fetchFn?: (url: string, options: RequestInit) => Promise<Response>;
   now?: () => number;
@@ -334,7 +336,7 @@ export class ExaClient {
     return this.discovery;
   }
 
-  async status(): Promise<ConnectorStatusSummary> {
+  async status(): Promise<Pick<ConnectorStatusSummary, 'exa'>> {
     const connection = await this.connection();
     return {
       exa: {
@@ -349,9 +351,6 @@ export class ExaClient {
               ? 'Exa direct API'
               : 'Exa unavailable. Local content only.',
       },
-      llm: { mode: 'fallback_offline', configured: false, detail: 'Local Stablekeeper responses.' },
-      tts: { configured: false, detail: 'Text only.' },
-      suno: { configured: false, detail: 'Audio is off.' },
     };
   }
 
@@ -392,12 +391,11 @@ export class ExaClient {
     return citations;
   }
 
-  private async evidence(query: string, research: boolean) {
-    const revision = this.options.db?.revision;
+  private async evidence(query: string, research: boolean, cache = this.options.db) {
     const connection = await this.connection();
-    if (revision !== this.options.db?.revision || !connection) return null;
+    if (!connection) return null;
     const key = `${connection.mode}:${query}`;
-    const cached = this.options.db?.getCachedExa(key);
+    const cached = cache?.getCachedExa(key);
     if (cached?.length) return { citations: cached, sourceMode: connection.mode, cached: true };
     const now = this.now();
     this.requests = this.requests.filter((time) => time > now - 60_000);
@@ -409,8 +407,8 @@ export class ExaClient {
     } catch {
       return null;
     }
-    if (!citations.length || revision !== this.options.db?.revision) return null;
-    this.options.db?.setCachedExa(key, citations, 24 * 60 * 60 * 1000);
+    if (!citations.length) return null;
+    cache?.setCachedExa(key, citations, 24 * 60 * 60 * 1000);
     return { citations, sourceMode: connection.mode, cached: false };
   }
 
@@ -431,7 +429,7 @@ export class ExaClient {
   ): Promise<ExaResearchResult> {
     const querySanitized = sanitizeQuery(obstacle);
     const distress = options.distressMode || distressSignal(obstacle);
-    const evidence = (await this.evidence(querySanitized, true)) ?? {
+    const evidence = (await this.evidence(querySanitized, true, options.cache)) ?? {
       citations: [],
       sourceMode: 'fallback_offline' as const,
       cached: false,
@@ -455,6 +453,7 @@ export class ExaClient {
   async fetchBedtimeContent(
     interest = '',
     kind: BedtimeContentResult['kind'] | 'any' = 'any',
+    cache?: ExaCache,
   ): Promise<BedtimeContentResult> {
     const selected = kind === 'any' ? 'fact' : kind;
     const topic = keywords(interest, interests, 'nature');
@@ -462,7 +461,7 @@ export class ExaClient {
       selected === 'fact'
         ? `cozy ${topic} nature facts folklore gentle curiosities`
         : `gentle ${topic} public domain bedtime ${selected}`;
-    const evidence = await this.evidence(query, false);
+    const evidence = await this.evidence(query, false, cache);
     const item = evidence?.citations[0];
     if (!evidence || !item) return { ...originalStory };
     // Search metadata alone cannot establish public-domain rights. Link literary works only.

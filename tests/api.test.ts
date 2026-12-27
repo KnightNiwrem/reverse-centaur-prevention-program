@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { GeminiClient } from '../src/integrations/gemini';
-import { ExaClient } from '../src/integrations/exa';
+import { fakeClients } from './support/fake-clients';
 import { createApp } from '../src/server';
 
-const geminiClient = new GeminiClient({ env: {}, fetchFn: async () => Response.json([]) });
 const now = () => new Date('2026-12-20T06:14:00Z');
 const profile = {
   displayName: 'Ada',
@@ -23,16 +21,7 @@ const idea = { title: 'Starter CI', essence: 'Observe bubbles', morningNextStep:
 const memory = { category: 'helpful_habit', content: 'Read on paper' };
 let app: ReturnType<typeof createApp>;
 beforeEach(() => {
-  const exaClient = new ExaClient({
-    env: { EXA_GATEWAY_BASE_URL: 'https://example.com/private-id' },
-    fetchFn: async () =>
-      Response.json({
-        results: [
-          { url: 'https://www.cdc.gov/sleep/', title: 'Quiet time', text: 'A quiet moment.' },
-        ],
-      }),
-  });
-  app = createApp({ dbPath: ':memory:', geminiClient, now, exaClient });
+  app = createApp({ dbPath: ':memory:', now, ...fakeClients() });
 });
 afterEach(() => app.close());
 
@@ -200,9 +189,8 @@ test('research and bedtime endpoints pass safe contexts and preserve source labe
   });
   const offline = createApp({
     dbPath: ':memory:',
-    geminiClient,
     now,
-    exaClient: new ExaClient({ env: {}, fetchFn: async () => Response.json({ connections: [] }) }),
+    ...fakeClients('unconfigured'),
   });
   try {
     const status = await offline.fetch(new Request('http://localhost/api/integrations/status'));
@@ -241,7 +229,21 @@ test('privacy reset requires explicit confirmation and returns a fresh dashboard
   await api('POST', 'memories', memory);
   await api('POST', 'privacy/reset', { confirm: 'true' }, 422);
   expect((await api('GET', 'dashboard')).avatar.totalReports).toBe(1);
-  const result = await api('POST', 'privacy/reset', { confirm: true });
+  await api('POST', 'privacy/reset', { confirm: true }, 422);
+  await api('POST', 'privacy/reset', { confirm: true, profileId: 'local' }, 422);
+  await api(
+    'POST',
+    'privacy/reset',
+    { confirm: true, profileId: 'demo:other', profileRevision: 0 },
+    409,
+  );
+  const result = await api('POST', 'privacy/reset', {
+    confirm: true,
+    profileId: 'local',
+    profileRevision: 0,
+  });
+  expect(result.scope).toBe('local');
+  expect(result.dashboard.profileRevision).toBe(1);
   expect(result.reset).toBeTrue();
   expect(result.dashboard).toMatchObject({
     profile: { onboarded: false, displayName: '' },
@@ -254,8 +256,8 @@ test('privacy reset requires explicit confirmation and returns a fresh dashboard
   expect(await api('GET', 'dashboard')).toEqual(result.dashboard);
 });
 
-test('HEAD matches each GET status and headers including WAV, missing audio and missing routes', async () => {
-  const { audioUrl } = await api('POST', 'lullaby', { preferTts: false });
+test('HEAD matches each GET status and headers including MP3, missing audio and missing routes', async () => {
+  const { audioUrl } = await api('POST', 'lullaby', { includeAudio: true });
   for (const path of [
     '/',
     '/styles.css',
@@ -268,6 +270,7 @@ test('HEAD matches each GET status and headers including WAV, missing audio and 
     '/api/memories',
     '/api/coach/history',
     audioUrl,
+    '/demo-lullaby.mp3',
     '/api/audio/missing',
     '/missing',
   ]) {
@@ -346,4 +349,79 @@ test('playful check-in speaks to the actual stage and direction', async () => {
   expect(await line(5, true)).toContain('Human again');
   expect(await line(6, true)).toContain('sneakers');
   expect(await line(7, true)).toContain('napping robot');
+});
+
+test('every write rejects stale or incomplete headers before doing work and reset checks both binding sources', async () => {
+  const headers = { 'X-RCPP-Profile-Id': 'local', 'X-RCPP-Profile-Revision': '0' };
+  function send(method: string, path: string, body: unknown, extra: Record<string, string>) {
+    return app.fetch(
+      new Request(`http://localhost/api/${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...extra },
+        body: JSON.stringify(body),
+      }),
+    );
+  }
+  const reset = (body: object, extra: Record<string, string>) =>
+    send('POST', 'privacy/reset', { confirm: true, ...body }, extra);
+  expect((await reset({ profileId: 'local', profileRevision: 4 }, headers)).status).toBe(409);
+  expect((await reset({}, { 'X-RCPP-Profile-Id': 'local' })).status).toBe(422);
+  expect((await reset({}, headers)).status).toBe(200);
+  await api('PUT', 'profile', profile);
+  await api('POST', 'sleep', excellent);
+  const { idea: saved } = await api('POST', 'ideas', idea);
+  const { memory: note } = await api('POST', 'memories', memory);
+  const snapshot = await api('GET', 'dashboard');
+  expect(snapshot.profileRevision).toBe(1);
+  for (const [method, path, body] of [
+    ['PUT', 'profile', profile],
+    ['POST', 'sleep', coding],
+    ['DELETE', 'sleep/2026-12-19', undefined],
+    ['POST', 'ideas', idea],
+    ['PATCH', `ideas/${saved.id}`, { title: 'Other' }],
+    ['DELETE', `ideas/${saved.id}`, undefined],
+    ['POST', 'memories', memory],
+    ['PATCH', `memories/${note.id}`, { content: 'Other' }],
+    ['DELETE', `memories/${note.id}`, undefined],
+    ['POST', 'coach/message', { message: 'hello' }],
+    ['POST', 'lullaby', {}],
+    ['POST', 'research', { obstacle: 'coding' }],
+    ['POST', 'bedtime-content', {}],
+    ['POST', 'privacy/reset', { confirm: true }],
+  ] as const) {
+    const response = await send(method, path, body, headers);
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.code).toBe('profile_changed');
+  }
+  expect((await send('POST', 'ideas', idea, { 'X-RCPP-Profile-Revision': '1' })).status).toBe(409);
+  expect(await api('GET', 'dashboard')).toEqual(snapshot);
+});
+
+test('unavailable or failed providers leave manual check-ins, progression and personal controls usable', async () => {
+  for (const mode of ['unconfigured', 'failure'] as const) {
+    app.close();
+    app = createApp({ dbPath: ':memory:', now, ...fakeClients(mode) });
+    const status = mode === 'unconfigured' ? 503 : 502;
+    const error = (
+      await api('POST', 'coach/message', { message: 'Please help me wind down.' }, status)
+    ).error;
+    expect(error.code).toBe(status === 503 ? 'coach_unavailable' : 'coach_provider_error');
+    await api('POST', 'lullaby', { includeAudio: true }, status);
+    await api('PUT', 'profile', profile);
+    expect((await api('POST', 'sleep', excellent)).avatar.score).toBe(70);
+    await api('POST', 'ideas', idea);
+    await api('POST', 'memories', memory);
+    const dashboard = await api('GET', 'dashboard');
+    expect(dashboard.coachHistory).toEqual([]);
+    expect(dashboard.ideas).toHaveLength(1);
+    expect(dashboard.memories).toHaveLength(1);
+    const connectors = (await api('GET', 'health')).connectors;
+    expect(connectors).toEqual(await api('GET', 'integrations/status'));
+    expect(connectors.llm).toMatchObject({
+      configured: mode !== 'unconfigured',
+      model: 'gpt-6.1-terra',
+      reasoningEffort: 'low',
+    });
+    expect(connectors.tts.configured).toBe(mode !== 'unconfigured');
+  }
 });

@@ -1,24 +1,37 @@
-import { choice, inputObject, readBoolean, readText, type SleepDatabase } from '../db/database';
-import { localTime } from '../domain/dates';
+import {
+  choice,
+  InputError,
+  inputObject,
+  readBoolean,
+  readText,
+  type SleepDatabase,
+  type ProfileBinding,
+} from '../db/database';
+import { resolveCoachTimeContext } from '../domain/dates';
 import { selectMareCameo } from '../domain/cameos';
-import { concerningSleep, distressSignal } from '../domain/copy';
-import { hasRecurringInsomnia, isInvoluntary } from '../domain/progression';
+import {
+  classifyDistress,
+  type Distress,
+  safeCrisisReply,
+  safetyGuidance,
+  safetyInstructions,
+} from '../domain/safety';
 import type {
-  AgentMemory,
-  AvatarState,
+  BedtimeContentResult,
   CoachMessageInput,
-  CoachMode,
   CoachMessageResult,
   CoachTurn,
+  ExaResearchResult,
   IdeaCreateInput,
-  SleepReport,
   SupportTone,
-  UserProfile,
 } from '../domain/types';
 import type { ExaClient } from './exa';
-import type { GeminiClient } from './gemini';
+import type { AgentRequest, AgentResult, FunctionTool, OpenAiClient } from './openai';
+import { coachContext, coachInstructions, ProviderError, redactContext } from './coach-policy';
 
-export type Companion = Pick<ExaClient, 'researchSleepObstacle' | 'fetchBedtimeContent'>;
+type Companion = Pick<ExaClient, 'researchSleepObstacle' | 'fetchBedtimeContent'>;
+type Cache = ReturnType<SleepDatabase['stageExaCache']>;
+type TimeContext = ReturnType<typeof resolveCoachTimeContext>;
 
 function parseMessage(input: unknown): CoachMessageInput {
   const data = inputObject(input);
@@ -38,341 +51,323 @@ function parseMessage(input: unknown): CoachMessageInput {
   };
 }
 
-function support(
-  message: string,
-  profile: UserProfile,
-  avatar: AvatarState,
-  reports: SleepReport[],
-) {
-  const latest = reports[0];
-  const recommend =
-    concerningSleep(message) ||
-    avatar.recentPoorInvoluntaryCount >= 2 ||
-    (!!latest && latest.quality <= 2 && hasRecurringInsomnia(reports, latest));
-  const distressed =
-    recommend || distressSignal(message) || (!!latest && isInvoluntary(latest.causeCategory));
-  const tone: SupportTone = distressed
-    ? 'compassionate'
-    : profile.playfulMode
-      ? 'playful'
-      : 'gentle';
-  return { recommend, distressed, tone };
+function tool(
+  name: string,
+  description: string,
+  fields: Record<string, string[] | null>,
+): FunctionTool {
+  const properties: FunctionTool['parameters']['properties'] = {};
+  for (const [field, values] of Object.entries(fields))
+    properties[field] = values ? { type: 'string', enum: values } : { type: 'string' };
+  return {
+    type: 'function',
+    name,
+    description,
+    strict: true,
+    parameters: {
+      type: 'object',
+      properties,
+      required: Object.keys(fields),
+      additionalProperties: false,
+    },
+  };
 }
 
-function concise(text: string, limit: number) {
-  const line = text.replace(/\s+/g, ' ').trim();
-  if (line.length <= limit) return line;
-  return `${line.slice(0, limit - 1).replace(/\s+\S*$/, '')}…`;
-}
+const tools = [
+  tool(
+    'research_sleep_obstacle',
+    'Look up reputable sleep guidance using only general obstacle keywords.',
+    { obstacle: null, reason: null },
+  ),
+  tool(
+    'capture_idea',
+    'Park one requested thought in the Morning Inbox. Title 3–120 characters, essence and specific morning action 5–280 each.',
+    { title: null, essence: null, morningNextStep: null },
+  ),
+  tool('fetch_bedtime_content', 'Find a quiet reading for a general interest.', {
+    interest: null,
+    kind: ['fact', 'poem', 'story'],
+  }),
+  tool(
+    'offer_operation_lullaby',
+    'Offer an opt-in lullaby at night, only when there is no distress.',
+    { reason: null },
+  ),
+  tool(
+    'flag_acute_distress',
+    'Immediately suspend coaching for danger, self-harm or urgent symptoms.',
+    { severity: ['mental_health_crisis', 'urgent_medical'], summary: null },
+  ),
+];
 
-function isOpenTask(message: string) {
-  return /\b(?:coding agent|subagent|agent.{0,30}(?:working|running|coding)|build still|tests? (?:still )?running)\b/i.test(
-    message,
-  );
-}
-
-function capture(message: string, coding: boolean): IdeaCreateInput | null {
-  if (
-    /\b(?:don['’]?t|do not|never|no need to) (?:save|record|capture|park)|\b(?:no|without a) (?:note|idea)\b/i.test(
-      message,
-    )
-  )
-    return null;
-  if (coding) {
-    return {
-      title: 'Check the coding agent’s progress',
-      essence: concise(message, 280),
-      morningNextStep: 'Read the last log and review the diff before resuming the task.',
-    };
+function validateArguments(name: string, raw: unknown) {
+  const data = inputObject(raw);
+  const definition = tools.find((tool) => tool.name === name);
+  if (!definition || Object.keys(data).length !== definition.parameters.required.length)
+    throw new InputError('Unexpected tool arguments.');
+  const args: Record<string, string> = {};
+  for (const [key, field] of Object.entries(definition.parameters.properties)) {
+    args[key] = field.enum ? choice(data[key], key, field.enum) : readText(data[key], key, 280);
   }
+  return args;
+}
+
+function parseIdea({ title, essence, morningNextStep }: Record<string, string>): IdeaCreateInput {
   if (
-    !/\b(?:startup|new idea|idea (?:for|about|dump)|2\s*a\.?m\.? idea|(?:an?|this) idea\b|(?:brilliant|midnight|great|business|app|game) idea|(?:had|have|got|save|park|capture|another).{0,24}\bidea|i could (?:make|build|create)|just (?:realized|realised|thought of)|idea:)/i.test(
-      message,
+    title.length < 3 ||
+    title.length > 120 ||
+    essence.length < 5 ||
+    morningNextStep.length < 5 ||
+    !/\p{L}/u.test(title) ||
+    !/\p{L}/u.test(essence) ||
+    !/\p{L}+\s+\S+/u.test(morningNextStep) ||
+    /^(?:review|revisit|think about|look at|work on|continue|check|do) (?:it|this|(?:the |this )?(?:idea|task))(?: (?:later|tomorrow|in the morning))?[.!]?$/i.test(
+      morningNextStep,
     )
   )
-    return null;
-  const subject =
-    message
-      .replace(/^.*?\bi could (?:make|build|create) (?:an? )?/i, '')
-      .replace(/^.*?\bidea(?: (?:for|about))?\s*[:—-]?\s+(?:an? )?/i, '')
-      .replace(/[.!?]+$/, '')
-      .trim() || message;
-  return {
-    title: concise(subject, 72),
-    essence: concise(message, 280),
-    morningNextStep: 'Reread the idea in daylight and write down who it would help.',
-  };
+    throw new InputError('Supply a concise title, an essence and a specific morning action.');
+  return { title, essence, morningNextStep };
 }
 
-function memoryLine(memories: AgentMemory[], latest: SleepReport | undefined) {
-  const memory = memories.find((item) => item.category === 'helpful_habit') ?? memories[0];
-  const text = memory?.content ?? latest?.helpfulNote;
-  if (!text) return '';
-  const label =
-    memory?.category === 'obstacle'
-      ? 'You flagged this obstacle'
-      : memory?.category === 'preference'
-        ? 'You prefer'
-        : 'You said this helped';
-  return `${label} — ${concise(text.replace(/[.!?]+/g, ' '), 90)}.`;
-}
+class TurnActions {
+  idea: IdeaCreateInput | null = null;
+  research: ExaResearchResult | null = null;
+  bedtimeContent: BedtimeContentResult | null = null;
+  offerLullaby = false;
 
-function privateContext(text: string, displayName: string) {
-  let clean = text.replace(
-    /\S+@\S+|https?:\/\/\S+|(?:\+?\d[ ()-]*){7,}|@[\w.-]+|\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi,
-    '[private]',
-  );
-  clean = clean.replace(/\b(?:my name is|call me)\s+\S+/gi, '[name]');
-  for (const name of displayName.split(/\s+/).filter(Boolean)) {
-    clean = clean.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[name]');
+  constructor(
+    public safety: Distress,
+    private readonly time: TimeContext,
+    private readonly exa: Companion,
+    private readonly cache: Cache,
+  ) {}
+
+  async execute(name: string, raw: unknown) {
+    try {
+      return await this.run(name, validateArguments(name, raw));
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      return { output: { error: error.message } };
+    }
   }
-  return clean;
+
+  private async run(name: string, args: Record<string, string>) {
+    if (this.safety.distressLevel === 'acute_crisis') throw new InputError('Coaching suspended.');
+    switch (name) {
+      case 'flag_acute_distress': {
+        const subtype = choice(args.severity, 'severity', [
+          'urgent_medical',
+          'mental_health_crisis',
+        ]);
+        this.safety = {
+          distressLevel: 'acute_crisis',
+          subtype,
+          recommendProfessionalSupport: true,
+        };
+        this.idea = null;
+        this.research = null;
+        this.bedtimeContent = null;
+        this.offerLullaby = false;
+        return { output: { urgentSupport: true }, safetyInstructions: safetyInstructions(subtype) };
+      }
+      case 'capture_idea':
+        if (this.idea) throw new InputError('One idea per turn.');
+        this.idea = parseIdea(args);
+        return { output: { staged: true, title: this.idea.title } };
+      case 'offer_operation_lullaby':
+        if (!this.time.isNightContext || this.safety.distressLevel !== 'none')
+          throw new InputError('Lullaby offers are unavailable during daytime or distress.');
+        this.offerLullaby = true;
+        return { output: { offerLullaby: true } };
+      case 'research_sleep_obstacle': {
+        this.research = await this.exa.researchSleepObstacle(args.obstacle, {
+          cache: this.cache,
+          distressMode: this.safety.distressLevel !== 'none',
+          forceCameo: false,
+        });
+        const { citations, evidenceSummary, uncertaintyNote, professionalHelpNote } = this.research;
+        return {
+          output: {
+            citations: citations.filter((item) => item.isReputableSource),
+            evidenceSummary,
+            uncertaintyNote,
+            professionalHelpNote,
+          },
+        };
+      }
+      case 'fetch_bedtime_content': {
+        this.bedtimeContent = await this.exa.fetchBedtimeContent(
+          args.interest,
+          choice(args.kind, 'kind', ['fact', 'poem', 'story']),
+          this.cache,
+        );
+        const { title, body, citation, rightsNote } = this.bedtimeContent;
+        return { output: { title, body, citation, rightsNote } };
+      }
+      default:
+        throw new InputError('Unknown coach tool.');
+    }
+  }
+
+  suggestedAction(): CoachMessageResult['suggestedAction'] {
+    if (this.safety.distressLevel === 'acute_crisis') return 'urgent_support';
+    if (this.offerLullaby) return 'operation_lullaby';
+    if (this.idea) return 'park_idea';
+    if (this.bedtimeContent) return 'bedtime_companion';
+    return this.time.allowBedtimeClosure ? 'goodnight' : 'none';
+  }
 }
 
-interface Plan {
-  opening: string;
-  closing: string;
-  action: CoachMessageResult['suggestedAction'];
-  idea?: IdeaCreateInput;
-  companion?: boolean;
-  research?: boolean;
-}
-
-interface PlanContext {
-  tone: SupportTone;
-  recommend: boolean;
-  night: boolean;
-  repeated: boolean;
-  memory: string;
-  avatar: AvatarState;
-  openIdeas: number;
-}
-
-function supportivePlan(message: string, recommend: boolean): Plan {
-  return {
-    opening: 'That sounds hard, and it isn’t your fault.',
-    closing: recommend
-      ? 'Keep tonight low-pressure — you deserve real support, not another late-night checklist.'
-      : 'You did nothing wrong. Take a quiet moment for yourself when you can.',
-    action: 'goodnight',
-    research: recommend || /insomnia|research/i.test(message),
-  };
-}
-
-function taskPlan(message: string, context: PlanContext): Plan | null {
-  const coding = isOpenTask(message);
-  const idea = capture(message, coding);
-  if (context.repeated)
-    return {
-      opening: idea ? 'Your note is in the Morning Inbox.' : '',
-      closing:
-        context.tone === 'playful'
-          ? 'Ordinary wind-down protocols have failed. Authorize Operation Lullaby?'
-          : 'It’s time to let the conversation rest. Would you like a quiet lullaby?',
-      action: 'operation_lullaby',
-      idea: idea ?? undefined,
-    };
-  if (idea)
-    return {
-      idea,
-      opening: coding
-        ? 'It’s hard to leave a running task.'
-        : 'That thought can keep until daylight.',
-      closing: coding
-        ? 'Pause at a safe checkpoint and close the lid. I saved a morning review note in your Morning Inbox.'
-        : 'I saved it in your Morning Inbox. No brainstorming tonight — time to rest.',
-      action: 'park_idea',
-    };
-  if (coding || /still working/i.test(message))
-    return {
-      opening: 'There’s room to pause here.',
-      closing: 'Stop at a safe checkpoint and close the lid.',
-      action: 'goodnight',
-    };
-  return null;
-}
-
-function recoveryPlan({ tone, avatar, memory, night }: PlanContext): Plan {
-  const stage = tone === 'playful' ? ` — ${avatar.stageLabel}` : '';
-  return {
-    opening: 'I’m glad you got some rest.',
-    closing: [
-      avatar.lastDeltaHundredths > 0 ? `Your avatar is recovering${stage}.` : '',
-      memory || 'Keep the part of your routine that helped.',
-    ]
-      .filter(Boolean)
-      .join(' '),
-    action: night ? 'goodnight' : 'none',
-  };
-}
-
-function choosePlan(input: CoachMessageInput, context: PlanContext): Plan {
-  const { tone, recommend, night, memory, avatar, openIdeas } = context;
-  if (tone === 'compassionate') return supportivePlan(input.message, recommend);
-  const task = taskPlan(input.message, context);
-  if (task) return task;
+function resolveReply(result: AgentResult, safety: Distress) {
   if (
-    input.mode === 'bedtime_companion' ||
-    /racing|switch .{0,20}off|won['’]?t stop|can['’]?t settle|mind.{0,12}busy|thoughts|story|poem/i.test(
-      input.message,
-    )
+    safety.distressLevel === 'acute_crisis' &&
+    (!result.ok || !safeCrisisReply(result.text, safety.subtype))
   )
     return {
-      opening:
-        input.mode === 'bedtime_companion'
-          ? 'Here’s a quiet moment before bed.'
-          : 'It’s tiring when your mind keeps going after you’ve stopped.',
-      closing: [memory, 'Set the screen aside after one quiet passage.'].filter(Boolean).join(' '),
-      companion: true,
-      action: 'bedtime_companion',
+      content: safetyGuidance(safety.subtype),
+      sourceMode: 'deterministic_safety' as const,
+      providerModel: null,
     };
-  if (
-    /slept (?:well|better|great)|good night|great night|rested|recover|feeling better/i.test(
-      input.message,
-    ) ||
-    (input.mode === 'morning' && avatar.lastDeltaHundredths > 0)
-  )
-    return recoveryPlan(context);
-  return {
-    opening: openIdeas ? 'Your Morning Inbox can wait.' : 'You’ve done enough for now.',
-    closing:
-      memory ||
-      (tone === 'playful'
-        ? 'The agents are out to pasture. Let the screen go dark.'
-        : 'Let the screen go dark and rest.'),
-    action: night ? 'goodnight' : 'none',
-  };
+  if (!result.ok) {
+    const unavailable =
+      result.unreachable ||
+      ['invalid_config', 'unconfigured', 'rate_limited'].includes(result.code);
+    throw new ProviderError(
+      unavailable ? 'coach_unavailable' : 'coach_provider_error',
+      result.message,
+    );
+  }
+  return { content: result.text, sourceMode: result.sourceMode, providerModel: result.model };
 }
 
-function repeatedChat(history: CoachTurn[], now: Date, message: string) {
-  const recent = history.filter(
-    (turn) =>
-      turn.role === 'user' &&
-      turn.mode !== 'morning' &&
-      now.getTime() - Date.parse(turn.createdAt) < 60 * 60 * 1000,
-  );
-  return (
-    recent.length >= 2 ||
-    (recent.length > 0 && /another|brainstorm|one more|still awake/i.test(message))
-  );
-}
-
-export function userTurn(content: string, mode: CoachTurn['mode'], tone: SupportTone) {
-  return {
-    role: 'user' as const,
-    content,
-    mode,
-    tone,
-    sourceMode: 'fallback_offline' as const,
-    capturedIdeaId: null,
-    offerLullaby: false,
-    recommendProfessionalSupport: false,
-    cameo: null,
-  };
+function responseTone(safety: Distress, playful: boolean): SupportTone {
+  if (safety.distressLevel !== 'none') return 'compassionate';
+  return playful ? 'playful' : 'gentle';
 }
 
 export class StablekeeperCoach {
-  private sequence = 0;
   constructor(
     private readonly db: SleepDatabase,
-    private readonly gemini: Pick<GeminiClient, 'generateCoachJson'>,
+    private readonly openai: Pick<OpenAiClient, 'generate'>,
     private readonly exa: Companion,
   ) {}
 
-  async message(raw: unknown, now: Date, autoNight: boolean): Promise<CoachMessageResult> {
+  async message(raw: unknown, now: Date, binding: ProfileBinding): Promise<CoachMessageResult> {
     const input = parseMessage(raw);
     const db = this.db;
-    const revision = db.revision;
-    const profile = db.getOrCreateProfile();
-    const { reports, avatar } = db.getSleepHistory();
-    const { recommend, distressed, tone } = support(input.message, profile, avatar, reports);
-    const night =
-      autoNight ||
-      !!input.nightMode ||
-      input.mode === 'wind_down' ||
-      input.mode === 'bedtime_companion';
-    const mode: CoachMode =
-      input.mode === 'auto' ? (night ? 'wind_down' : 'morning') : (input.mode ?? 'auto');
-    const repeated = night && repeatedChat(db.coachHistory(), now, input.message);
-    const openIdeas = db.listIdeas().filter((idea) => idea.status === 'inbox').length;
-    const memories = db.listMemories();
-    const plan = choosePlan(input, {
-      tone,
-      recommend,
-      night,
-      repeated,
-      avatar,
-      openIdeas,
-      memory: memoryLine(memories, reports[0]),
-    });
-    const offerLullaby = plan.action === 'operation_lullaby';
-    const cameo = selectMareCameo({
-      trigger: avatar.lastDeltaHundredths < 0 ? 'regression' : 'bedtime',
-      distressed,
-      playfulMode: profile.playfulMode,
-      postClosureOrLullaby:
-        db.recentlyClosed() || offerLullaby || !!plan.idea || plan.action === 'goodnight',
-      forceCameo: input.forceCameo,
-      sequence: this.sequence++,
-    });
-    const redact = (text: string) => privateContext(text, profile.displayName);
-    const [generated, research, bedtimeContent] = await Promise.all([
-      offerLullaby
-        ? null
-        : this.gemini.generateCoachJson({
-            stage: avatar.stage,
-            bedtimeStart: profile.bedtimeStart,
-            bedtimeEnd: profile.bedtimeEnd,
-            tone,
-            recentNights: Math.min(reports.length, 7),
-            poorInvoluntaryNights: avatar.recentPoorInvoluntaryCount,
-            openIdeas,
-            memories: memories.slice(0, 5).map(({ category, content }) => ({
-              category,
-              content: redact(content).slice(0, 240),
-            })),
-            message: redact(input.message),
-          }),
-      plan.research
-        ? this.exa.researchSleepObstacle(input.message, {
-            distressMode: distressed,
-            playfulMode: profile.playfulMode,
-          })
-        : null,
-      plan.companion ? this.exa.fetchBedtimeContent(input.message) : null,
-    ]);
-    const content = [generated?.acknowledgment ?? plan.opening, plan.closing]
-      .filter(Boolean)
-      .join(' ');
-    const assistant = {
-      content,
-      mode,
-      tone,
-      role: 'assistant' as const,
-      sourceMode: generated?.sourceMode ?? ('fallback_offline' as const),
-      offerLullaby,
-      recommendProfessionalSupport: recommend,
-      cameo,
-    };
-    return db.saveCoachExchange(revision, () => {
-      const capturedIdea = plan.idea
-        ? db.createIdea({
-            ...plan.idea,
-            clientRequestId: input.clientRequestId,
-            capturedLocalTime: localTime(now, profile.timezone),
-          })
+    const { profileId, profileRevision } = binding;
+    const { profile, avatar, reports, history, ideas, memories } = db.snapshot(binding, () => ({
+      profile: db.getOrCreateProfile(profileId),
+      ...db.getSleepHistory(profileId),
+      history: db.coachHistory(profileId),
+      ideas: db.listIdeas(profileId),
+      memories: db.listMemories(profileId),
+    }));
+    const time = resolveCoachTimeContext(profile, now, input.mode, input.nightMode);
+    const safety = classifyDistress(input.message, avatar, reports);
+    const tone = responseTone(safety, profile.playfulMode);
+    const cache = db.stageExaCache(profileId);
+    const actions = new TurnActions(safety, time, this.exa, cache);
+    const request: AgentRequest =
+      safety.distressLevel === 'acute_crisis'
+        ? {
+            instructions: safetyInstructions(safety.subtype),
+            tools: [],
+            context: { message: redactContext(input.message, profile.displayName), safety },
+          }
+        : {
+            instructions: coachInstructions(tone, time.isNightContext),
+            context: coachContext({
+              message: input.message,
+              profile,
+              avatar,
+              reports,
+              history,
+              ideas,
+              memories,
+              time,
+              now,
+              safety,
+              tone,
+            }),
+            tools,
+            executeTool: (name, args) => actions.execute(name, args),
+          };
+    const result = await this.openai.generate(request);
+    return db.commit(binding, () => {
+      const reply = resolveReply(result, actions.safety);
+      const { distressLevel, recommendProfessionalSupport } = actions.safety;
+      const acute = distressLevel === 'acute_crisis';
+      const suggestedAction = actions.suggestedAction();
+      const close = !acute && time.allowBedtimeClosure && suggestedAction !== 'bedtime_companion';
+      const cameo = selectMareCameo({
+        trigger: avatar.lastDeltaHundredths < 0 ? 'regression' : 'bedtime',
+        distressed: distressLevel !== 'none',
+        playfulMode: profile.playfulMode,
+        postClosureOrLullaby: db.recentlyClosed(profileId) || close || !!actions.idea,
+        forceCameo: input.forceCameo,
+        sequence: history.length / 2,
+      });
+      const capturedIdea = actions.idea
+        ? db.createIdea(
+            {
+              ...actions.idea,
+              clientRequestId: input.clientRequestId,
+              capturedLocalTime: time.localTime,
+            },
+            profileId,
+          )
         : null;
-      db.appendTurn(userTurn(input.message, mode, tone), now);
-      const turn = db.appendTurn({ ...assistant, capturedIdeaId: capturedIdea?.id ?? null }, now);
-      if (night && plan.action !== 'bedtime_companion') db.markClosure();
+      const common = {
+        mode: time.effectiveMode,
+        tone: responseTone(actions.safety, profile.playfulMode),
+        distressLevel,
+      };
+      db.appendTurn(
+        {
+          ...common,
+          role: 'user',
+          content: input.message,
+          sourceMode: 'user_input',
+          providerModel: null,
+          capturedIdeaId: null,
+          offerLullaby: false,
+          recommendProfessionalSupport: false,
+          cameo: null,
+        },
+        now,
+        profileId,
+      );
+      const turn: CoachTurn = db.appendTurn(
+        {
+          ...common,
+          ...reply,
+          role: 'assistant',
+          offerLullaby: actions.offerLullaby,
+          recommendProfessionalSupport,
+          capturedIdeaId: capturedIdea?.id ?? null,
+          cameo,
+        },
+        now,
+        profileId,
+      );
+      if (close) db.markClosure(profileId);
+      if (!acute) cache.flush();
       return {
         turn,
         capturedIdea,
-        research,
-        bedtimeContent,
-        suggestedAction: plan.action,
-        fallbackNotice: generated || offerLullaby ? null : 'Using the local Stablekeeper.',
-        history: db.coachHistory(),
+        research: actions.research,
+        bedtimeContent: actions.bedtimeContent,
+        suggestedAction,
+        history: db.coachHistory(profileId),
+        profileId,
+        profileRevision,
+        fallbackNotice:
+          reply.sourceMode === 'deterministic_safety' ? 'Offline safety guidance.' : null,
+        safetyNotice: acute
+          ? 'Please seek immediate real-world help. This chat cannot contact emergency services for you.'
+          : null,
+        providerError: result.ok ? null : result.message,
       };
     });
   }

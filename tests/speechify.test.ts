@@ -3,15 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SpeechifyClient } from '../src/integrations/speechify';
+import { mp3 as sampleMp3 } from './support/fake-clients';
 
 describe('SpeechifyClient', () => {
   test('discovers Sprites 2 Speechify gateway without sending raw credentials and caches to disk', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rcpp-speechify-'));
     try {
       const calls: { url: string; headers: HeadersInit | undefined; body?: string }[] = [];
-      const sampleMp3 = new Uint8Array([
-        0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      ]);
       const client = new SpeechifyClient({
         env: {},
         cacheDir: dir,
@@ -75,12 +73,14 @@ describe('SpeechifyClient', () => {
     }
   });
 
-  test('fails gracefully to null on provider error or invalid base64 without throwing', async () => {
+  test('rejects invalid base64 and distinguishes unavailable configuration', async () => {
     const client = new SpeechifyClient({
       env: { SPEECHIFY_GATEWAY_BASE_URL: 'http://sprite.internal/v1/gateway/speechify/conn_sp1' },
       fetchFn: async () => Response.json({ audio_data: 'not valid base64!!!' }),
     });
-    expect(await client.synthesizeSpeech('Goodnight.')).toBeNull();
+    await expect(client.synthesizeSpeech('Goodnight.')).rejects.toMatchObject({
+      code: 'speechify_provider_error',
+    });
 
     const offline = new SpeechifyClient({
       env: {},
@@ -89,6 +89,24 @@ describe('SpeechifyClient', () => {
       },
     });
     expect((await offline.status()).configured).toBe(false);
-    expect(await offline.synthesizeSpeech('Goodnight.')).toBeNull();
+    await expect(offline.synthesizeSpeech('Goodnight.')).rejects.toMatchObject({
+      code: 'speechify_unavailable',
+    });
   });
+});
+
+test('a tag without audio is rejected and direct credentials stay on the synthesis request', async () => {
+  const headers: (string | null)[] = [];
+  const client = new SpeechifyClient({
+    env: { SPEECHIFY_API_KEY: 'local-test' },
+    fetchFn: async (url, init) => {
+      headers.push(new Headers(init.headers).get('authorization'));
+      if (url.endsWith('/list')) return Response.json([]);
+      return Response.json({ audio_data: Buffer.from(sampleMp3.slice(0, 10)).toString('base64') });
+    },
+  });
+  await expect(client.synthesizeSpeech('Goodnight.')).rejects.toMatchObject({
+    code: 'speechify_provider_error',
+  });
+  expect(headers).toEqual([null, null, 'Bearer local-test']);
 });

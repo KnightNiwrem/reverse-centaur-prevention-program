@@ -215,3 +215,97 @@ test('duration-only corrections retain omitted notes and accept explicit clears'
   const empty = { interruptionNote: '', helpfulNote: '', aiUsageNote: '' };
   expect(db.upsertSleepReport({ ...excellent, ...empty }).report).toMatchObject(empty);
 });
+
+test('migration preserves personal data and legacy turns while retiring shared demo state', () => {
+  const profile = db.getOrCreateProfile();
+  const saved = db.createIdea(idea);
+  db.close();
+  const legacy = new Database(path);
+  legacy.exec(`
+    DROP TABLE profile_revisions;
+    DROP TABLE demo_sessions;
+    ALTER TABLE coach_turns DROP COLUMN provider_model;
+    ALTER TABLE coach_turns DROP COLUMN distress_level;
+    INSERT INTO app_meta VALUES ('active_profile_id','demo'),('profile_revision','9'),('demo_step','2');
+    INSERT INTO profiles SELECT 'demo',onboarded,settings,created_at,updated_at FROM profiles WHERE id='local';
+    INSERT INTO coach_turns VALUES ('turn','local','user','Hello','morning','fallback_offline','gentle',NULL,0,0,NULL,'2026-12-20T01:00:00Z');
+  `);
+  legacy.close();
+  db = new SleepDatabase(path, () => now);
+  expect(db.getOrCreateProfile()).toEqual(profile);
+  expect(db.revision()).toBe(9);
+  expect(db.listIdeas()).toEqual([saved]);
+  expect(db.coachHistory()[0]).toMatchObject({
+    sourceMode: 'user_input',
+    distressLevel: 'none',
+    providerModel: null,
+    content: 'Hello',
+  });
+  const sql = new Database(path);
+  try {
+    expect(sql.query("SELECT * FROM app_meta WHERE key='active_profile_id'").get()).toBeNull();
+    expect(sql.query("SELECT * FROM profiles WHERE id='demo'").get()).toBeNull();
+  } finally {
+    sql.close();
+  }
+});
+
+test('inactive demo profiles expire after 24h while recent activity, local data and revisions survive', () => {
+  let stamp = now.getTime();
+  const timed = new SleepDatabase(path, () => new Date(stamp));
+  try {
+    const stale = 'demo:aaaaaaaaaaaaaaaa';
+    const active = 'demo:bbbbbbbbbbbbbbbb';
+    const seed = (id: string) =>
+      timed.seedDemo(id, 1, 'Start', () => {
+        timed.createIdea(idea, id);
+        timed.markClosure(id);
+        timed.setCachedExa('sample', [], 172800000, id);
+      });
+    const local = timed.createIdea(idea);
+    seed(stale);
+    seed(active);
+    const early = timed.bindProfile(stale);
+    stamp += 24 * 60 * 60 * 1000;
+    timed.commit(timed.bindProfile(active), () => timed.createMemory(memory, active));
+    seed('demo:cccccccccccccccc');
+    expect(timed.demoState(stale).demoActive).toBeTrue();
+    stamp++;
+    seed('demo:dddddddddddddddd');
+    expect(timed.demoState(stale).demoActive).toBeFalse();
+    expect(timed.revision(stale)).toBe(2);
+    expect(timed.listIdeas(stale)).toEqual([]);
+    expect(timed.getCachedExa('sample', stale)).toBeNull();
+    expect(timed.getCachedExa('sample', active)).toEqual([]);
+    expect(timed.listMemories(active)).toHaveLength(1);
+    expect(timed.listIdeas()).toEqual([local]);
+    seed(stale);
+    expect(() => timed.commit(early, () => timed.createMemory(memory, stale))).toThrow(InputError);
+    expect(timed.listMemories(stale)).toEqual([]);
+    timed.resetAllData();
+    expect(timed.listIdeas(active)).toHaveLength(1);
+    expect(timed.getCachedExa('sample', active)).toEqual([]);
+  } finally {
+    timed.close();
+  }
+});
+
+test('an independent reset invalidates a captured revision and a failed commit rolls back every write', () => {
+  const previous = db.bindProfile();
+  const other = new SleepDatabase(path, () => now);
+  try {
+    other.resetAllData();
+  } finally {
+    other.close();
+  }
+  expect(() => db.commit(previous, () => db.createIdea(idea))).toThrow(InputError);
+  expect(() =>
+    db.commit(db.bindProfile(), () => {
+      db.createIdea(idea);
+      db.markClosure();
+      db.createMemory({});
+    }),
+  ).toThrow(InputError);
+  expect(db.recentlyClosed()).toBeFalse();
+  expect(db.listIdeas()).toEqual([]);
+});

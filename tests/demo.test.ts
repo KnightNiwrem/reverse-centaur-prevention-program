@@ -4,46 +4,53 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DemoStepResponse } from '../src/domain/types';
-import { ExaClient } from '../src/integrations/exa';
-import { GeminiClient } from '../src/integrations/gemini';
+import { fakeClients, fakeOpenAi, call, idea, reply } from './support/fake-clients';
 import { createApp } from '../src/server';
 
-const exaClient = new ExaClient({
-  env: { EXA_GATEWAY_BASE_URL: 'https://example.org/gateway' },
-  maxPerMinute: 100,
-  fetchFn: async () =>
-    Response.json({
-      results: [{ url: 'https://www.nih.gov/rest', title: 'Rest', text: 'Quiet evenings.' }],
-    }),
-});
-const offline = new GeminiClient({ env: {}, fetchFn: async () => Response.json([]) });
 const now = () => new Date('2026-12-27T14:00Z');
 let directory: string;
 let path: string;
 let app: ReturnType<typeof createApp>;
-function setup(geminiClient = offline) {
-  return createApp({ dbPath: path, now, geminiClient, exaClient });
+function setup(openaiClient = fakeOpenAi()) {
+  return createApp({ dbPath: path, now, ...fakeClients(), openaiClient });
 }
 
+let cookie = '';
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'rcpp-demo-'));
   path = join(directory, 'data.sqlite');
   app = setup();
+  cookie = '';
 });
 afterEach(() => {
   app.close();
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function api(endpoint: string, input?: object, status = 200) {
+async function api(
+  endpoint: string,
+  input?: object,
+  status = 200,
+  headers: Record<string, string> = {},
+) {
   const response = await app.fetch(
     new Request(`http://localhost/api/${endpoint}`, {
       method: input ? 'POST' : 'GET',
       body: JSON.stringify(input),
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', cookie, ...headers },
     }),
   );
   expect(response.status).toBe(status);
+  const setCookie = response.headers.get('set-cookie');
+  if (setCookie) {
+    if (endpoint === 'demo/step')
+      expect(setCookie).toMatch(
+        /^rcpp_demo_session=[a-f0-9-]{36}; HttpOnly; SameSite=Lax; Path=\/$/,
+      );
+    if (endpoint === 'demo/exit')
+      expect(setCookie).toBe('rcpp_demo_session=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/');
+    cookie = setCookie.split(';')[0];
+  }
   return response.json();
 }
 function step(step: number): Promise<DemoStepResponse> {
@@ -65,6 +72,7 @@ async function seedPrivate() {
   });
   app.db.createMemory({ category: 'preference', content: 'Private preference' });
   app.db.setCachedExa('topic', [], 50000);
+  app.db.createIdea({ ...idea, clientRequestId: 'demo-idea' });
   await api('coach/message', {
     message: 'New idea for a Private app',
     clientRequestId: 'demo-idea',
@@ -80,10 +88,15 @@ test('every beat is independently replayable, real scores and local rows survive
   for (let number = 1; number <= 8; number++) {
     const beat = await step(number);
     stages.push(beat);
+    const profileId = `demo:${cookie.split('=')[1]}`;
+    expect(beat.dashboard.profileRevision).toBe(2 * number - 1);
+    for (const item of [beat.coachResult?.turn, beat.researchResult, beat.bedtimeResult]) {
+      if (item) expect(item.sourceMode).toBe('demo_scripted');
+    }
     expect(beat.dashboard).toMatchObject({
       demoActive: true,
       demoStep: number,
-      profile: { id: 'demo', onboarded: true },
+      profile: { id: profileId, onboarded: true },
     });
     expect(beat.beat).toMatchObject({
       step: number,
@@ -92,12 +105,12 @@ test('every beat is independently replayable, real scores and local rows survive
     });
     expect(JSON.stringify(beat)).not.toContain('Private');
     for (const row of [...beat.dashboard.recentReports, ...beat.dashboard.ideas])
-      expect(row).toMatchObject({ profileId: 'demo', isSimulated: true });
-    for (const turn of beat.dashboard.coachHistory) expect(turn.profileId).toBe('demo');
-    expect(app.db.getCachedExa('topic')).toBeNull();
-    expect(app.db.deleteIdea(original.ideas[0].id)).toBeFalse();
-    expect(app.db.deleteMemory(original.memories[0].id)).toBeFalse();
-    app.db.createMemory({ category: 'preference', content: 'Only demo' });
+      expect(row).toMatchObject({ profileId, isSimulated: true });
+    for (const turn of beat.dashboard.coachHistory) expect(turn.profileId).toBe(profileId);
+    expect(app.db.getCachedExa('topic', profileId)).toBeNull();
+    expect(app.db.deleteIdea(original.ideas[0].id, profileId)).toBeFalse();
+    expect(app.db.deleteMemory(original.memories[0].id, profileId)).toBeFalse();
+    app.db.createMemory({ category: 'preference', content: 'Only demo' }, profileId);
     const again = await step(number);
     expect(again.dashboard.memories).toEqual([]);
     expect(again.dashboard.avatar).toEqual(beat.dashboard.avatar);
@@ -169,7 +182,7 @@ test('every beat is independently replayable, real scores and local rows survive
       'coach_turns',
     ]) {
       const field = table === 'profiles' ? 'id' : 'profile_id';
-      expect(sql.query(`SELECT * FROM ${table} WHERE ${field}='demo'`).all()).toEqual([]);
+      expect(sql.query(`SELECT * FROM ${table} WHERE ${field} LIKE 'demo:%'`).all()).toEqual([]);
     }
   } finally {
     sql.close();
@@ -180,34 +193,184 @@ test('invalid steps cannot change profiles and resetting during a demo only wipe
   const original = await seedPrivate();
   for (const step of [0, 9, 1.5, '1', null]) await api('demo/step', { step }, 422);
   expect(await api('dashboard')).toEqual(original);
-  await step(4);
-  await api('coach/message', { message: 'another startup' });
-  await api('sleep', { durationMinutes: 0, quality: 1, causeCategory: 'other' });
-  const reset = await api('privacy/reset', { confirm: true });
-  expect(reset.dashboard).toEqual(original);
+  const { dashboard } = await step(4);
+  const profileId = dashboard.profile.id;
+  await api('sleep', { durationMinutes: 1, quality: 1, causeCategory: 'other' });
+  const reset = await api('privacy/reset', {
+    confirm: true,
+    profileId,
+    profileRevision: dashboard.profileRevision,
+  });
+  expect(reset).toMatchObject({
+    scope: 'demo',
+    reset: true,
+    dashboard: {
+      profile: { id: profileId, onboarded: false },
+      profileRevision: dashboard.profileRevision + 1,
+      demoActive: true,
+      recentReports: [],
+      ideas: [],
+      memories: [],
+      coachHistory: [],
+    },
+  });
+  expect(await api('dashboard')).toEqual(reset.dashboard);
   expect((await api('demo/exit', {})).dashboard).toEqual(original);
 });
 
-test('late Gemini response after exit cannot persist a demo turn or idea on local', async () => {
+function binding(dashboard: DemoStepResponse['dashboard']) {
+  return {
+    'X-RCPP-Profile-Id': dashboard.profile.id,
+    'X-RCPP-Profile-Revision': String(dashboard.profileRevision),
+  };
+}
+
+test('all eight beats, demo dashboards and pre-recorded audio make zero provider or discovery calls', async () => {
+  app.close();
+  let calls = 0;
+  const unexpected = async (): Promise<never> => {
+    calls++;
+    throw new Error('unexpected connector use');
+  };
+  app = createApp({
+    dbPath: path,
+    now,
+    openaiClient: { generate: unexpected, status: unexpected },
+    speechifyClient: { synthesizeSpeech: unexpected, status: unexpected },
+    exaClient: {
+      status: unexpected,
+      fetchBedtimeContent: unexpected,
+      researchSleepObstacle: unexpected,
+    },
+  });
+  for (let i = 1; i <= 8; i++) {
+    const { dashboard } = await step(i);
+    expect((await api('dashboard')).profile).toEqual(dashboard.profile);
+  }
+  expect(await api('lullaby', { includeAudio: true })).toMatchObject({
+    audioSource: 'demo_audio',
+    audioUrl: '/demo-lullaby.mp3',
+    durationSeconds: 28,
+    rightsNote: 'Pre-prepared Speechify demo narration of original Stablekeeper verses.',
+    fallbackNotice: null,
+  });
+  expect((await api('lullaby', { includeAudio: false })).audioSource).toBe('text_only');
+  const audio = await app.fetch(new Request('http://localhost/demo-lullaby.mp3'));
+  expect(audio.headers.get('content-type')).toBe('audio/mpeg');
+  expect((await audio.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+  expect(calls).toBe(0);
+});
+
+test('two demo cookies cannot read or edit each other or local and exit retires only its own profile', async () => {
+  const local = await seedPrivate();
+  const first = (await step(4)).dashboard;
+  const a = cookie;
+  await api('memories', { category: 'obstacle', content: 'A only' }, 200, binding(first));
+  cookie = '';
+  const second = (await step(2)).dashboard;
+  const b = cookie;
+  expect(b).not.toBe(a);
+  expect(second.profile.id).not.toBe(first.profile.id);
+  expect((await api('memories')).memories).toEqual([]);
+  expect((await api('ideas')).ideas).toEqual([]);
+  expect((await api('coach/history')).history).toEqual([]);
+  expect(await api('dashboard')).toEqual(second);
+  expect(await api('dashboard', undefined, 200, { cookie: '' })).toEqual(local);
+  for (const other of [local, first]) {
+    await api('ideas', idea, 409, binding(other));
+    await api(
+      'privacy/reset',
+      { confirm: true, profileId: other.profile.id, profileRevision: other.profileRevision },
+      409,
+    );
+    const response = await app.fetch(
+      new Request(`http://localhost/api/ideas/${other.ideas[0].id}`, {
+        method: 'DELETE',
+        headers: { cookie: b, ...binding(second) },
+      }),
+    );
+    expect(await response.json()).toEqual({ deleted: false });
+  }
+  expect((await api('dashboard', undefined, 200, { cookie: a })).memories[0].content).toBe(
+    'A only',
+  );
+  expect((await api('demo/exit', {})).dashboard).toEqual(local);
+  expect(app.db.revision(second.profile.id)).toBe(second.profileRevision + 1);
+  expect((await api('dashboard', undefined, 200, { cookie: b })).profile.id).toBe('local');
+  cookie = a;
+  expect((await api('dashboard')).ideas).toEqual(first.ideas);
+  expect((await api('demo/exit', {})).dashboard).toEqual(local);
+});
+
+test('stale bindings after replay, exit and cookie reuse never mutate or reset another profile', async () => {
+  const local = await seedPrivate();
+  const first = (await step(4)).dashboard;
+  const originalCookie = cookie;
+  const headers = binding(first);
+  async function rejectStale() {
+    for (const [path, data] of [
+      ['sleep', { durationMinutes: 123, quality: 2, causeCategory: 'other' }],
+      ['ideas', idea],
+      ['privacy/reset', { confirm: true }],
+      ['coach/message', { message: 'please save' }],
+    ] as const) {
+      const result = await api(path, data, 409, headers);
+      expect(result.error).toEqual({
+        code: 'profile_changed',
+        message: 'The active profile changed. Refresh the page to continue.',
+      });
+    }
+  }
+  const replay = (await step(4)).dashboard;
+  await rejectStale();
+  expect(await api('dashboard')).toEqual(replay);
+  await api('demo/exit', {});
+  await rejectStale();
+  expect(await api('dashboard')).toEqual(local);
+  cookie = originalCookie;
+  const again = (await step(1)).dashboard;
+  expect(again.profile.id).toBe(first.profile.id);
+  expect(again.profileRevision).toBeGreaterThan(replay.profileRevision);
+  await rejectStale();
+  expect((await api('demo/exit', {})).dashboard).toEqual(local);
+});
+
+test('exiting another tab during a tool loop discards staged captures and Exa cache writes', async () => {
   const original = await seedPrivate();
   app.close();
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<Response>();
+  let round = 0;
   app = setup(
-    new GeminiClient({
-      env: { GEMINI_GATEWAY_BASE_URL: 'https://example.org/gemini' },
-      fetchFn: async () => {
-        started.resolve();
-        return finish.promise;
-      },
+    fakeOpenAi('success', async () => {
+      if (++round === 1)
+        return Response.json({
+          output: [
+            call('capture_idea', idea),
+            call('research_sleep_obstacle', { obstacle: 'insomnia', reason: 'recurrence' }),
+          ],
+        });
+      started.resolve();
+      return finish.promise;
     }),
   );
-  await step(1);
-  const pending = api('coach/message', { message: 'A startup idea' }, 409);
+  const demo = (await step(1)).dashboard;
+  const pending = api('coach/message', { message: 'Save my sleep game idea.' }, 409, binding(demo));
   await started.promise;
-  await api('demo/exit', {});
-  finish.resolve(Response.json({}));
+  expect((await api('demo/exit', {})).dashboard).toEqual(original);
+  finish.resolve(Response.json(reply('Saved.')));
   expect((await pending).error.code).toBe('profile_changed');
-  expect(app.db.coachHistory()).toEqual(original.coachHistory);
-  expect(app.db.listIdeas()).toEqual(original.ideas);
+  expect(
+    app.db.getCachedExa('sprites_gateway:sleep insomnia guidance', demo.profile.id),
+  ).toBeNull();
+  expect(await api('dashboard')).toEqual(original);
+  expect(app.db.coachHistory(demo.profile.id)).toEqual([]);
+});
+
+test('invalid cookies never select a demo or become profile IDs', async () => {
+  for (const id of ['local', 'bad', '%15', 'a'.repeat(65), 'demo:bad']) {
+    cookie = `rcpp_demo_session=${id}`;
+    expect((await api('dashboard')).profile.id).toBe('local');
+    expect((await step(1)).dashboard.profile.id).not.toBe(`demo:${id}`);
+  }
 });

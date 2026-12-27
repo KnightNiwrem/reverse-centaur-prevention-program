@@ -1,21 +1,29 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { selectMareCameo } from '../src/domain/cameos';
 import type { CoachMessageResult } from '../src/domain/types';
-import { ExaClient } from '../src/integrations/exa';
-import { GeminiClient } from '../src/integrations/gemini';
+import { safetyGuidance } from '../src/domain/safety';
 import { createApp } from '../src/server';
+import {
+  fakeClients,
+  fakeExa,
+  fakeOpenAi,
+  scriptedOpenAi,
+  call,
+  reply,
+  idea,
+} from './support/fake-clients';
 
 const now = () => new Date('2026-12-27T02:14Z');
-const offline = async () => Response.json({ connections: [] });
-const exaClient = new ExaClient({ env: {}, fetchFn: offline });
-function setup(geminiClient = new GeminiClient({ env: {}, fetchFn: offline })) {
-  return createApp({ dbPath: ':memory:', exaClient, geminiClient, now });
+let app: ReturnType<typeof createApp>;
+function setup(openaiClient = fakeOpenAi()) {
+  app = createApp({ dbPath: ':memory:', now, ...fakeClients(), openaiClient });
 }
-let app: ReturnType<typeof setup>;
-beforeEach(() => {
-  app = setup();
-});
-afterEach(() => app.close());
+function script(...rounds: unknown[]) {
+  const { openaiClient, requests } = scriptedOpenAi(...rounds);
+  setup(openaiClient);
+  return requests;
+}
+afterEach(() => app?.close());
 
 async function api(path: string, body?: object, status = 200) {
   const response = await app.fetch(
@@ -33,117 +41,8 @@ function coach(message: string, options: object = {}): Promise<CoachMessageResul
   return api('coach/message', { message, ...options });
 }
 
-test('agent checkpoint, opt-out, idea closure and cross-route retries never alter scores', async () => {
-  const initial = app.db.getSleepHistory();
-  const coding = await coach('My coding agent is still working.');
-  expect(coding.turn.content).toContain('safe checkpoint');
-  expect(coding.capturedIdea?.morningNextStep).toContain('diff');
-  expect(
-    (await coach("My coding agent is still working but don't save a note")).capturedIdea,
-  ).toBeNull();
-  app.db.resetAllData();
-  const message = "I've just realized I could make an AI-powered game about sleep!";
-  const clientRequestId = 'capture';
-  const result = await coach(message, { clientRequestId });
-  expect(result.capturedIdea).toMatchObject({
-    title: 'AI-powered game about sleep',
-    status: 'inbox',
-    capturedLocalTime: '02:14',
-  });
-  expect(result.turn.capturedIdeaId).toBe(result.capturedIdea?.id ?? '');
-  expect(result.suggestedAction).toBe('park_idea');
-  expect(result.turn.content).toContain('No brainstorming');
-  expect(result.turn.content).not.toContain('?');
-  expect((await coach(message, { clientRequestId })).capturedIdea).toEqual(result.capturedIdea);
-  const fallback = await api('ideas', { ...result.capturedIdea, clientRequestId });
-  expect(fallback.idea).toEqual(result.capturedIdea);
-  expect(app.db.listIdeas()).toHaveLength(1);
-  expect(app.db.getSleepHistory()).toEqual(initial);
-});
-
-test('racing thoughts get quiet content, then late-night escalation with no disruptive cameo', async () => {
-  const result = await coach("Can't switch my brain off", { forceCameo: true });
-  expect(result.turn.cameo?.id).toBe('bedtime');
-  expect(result.bedtimeContent?.body).toBeTruthy();
-  expect(result.suggestedAction).toBe('bedtime_companion');
-  const next = await coach('I am here');
-  expect(next.turn.offerLullaby).toBeFalse();
-  const late = await coach('Still here', { forceCameo: true });
-  expect(late.turn).toMatchObject({
-    offerLullaby: true,
-    cameo: null,
-    sourceMode: 'fallback_offline',
-  });
-  expect(late.suggestedAction).toBe('operation_lullaby');
-  expect(late.turn.content).toContain('Authorize Operation Lullaby?');
-  for (const { turn } of [result, next, late])
-    expect(turn.content.match(/[.!?]/g)?.length).toBeLessThanOrEqual(3);
-});
-
-test('distress takes priority over humor, escalation and forced cameos with support on recurrence', async () => {
-  for (const message of [
-    'A family emergency kept me awake',
-    'illness',
-    'panic',
-    'insomnia',
-    "I haven't slept in days",
-    'Repeated sleep difficulty',
-  ]) {
-    const result = await coach(message, { forceCameo: true });
-    expect(result.turn).toMatchObject({ tone: 'compassionate', cameo: null, offerLullaby: false });
-    expect(result.turn.content).not.toMatch(/hoof|robot|stable|hay|horse|agent/i);
-    expect(result.turn.content).toContain('isn’t your fault');
-    if (/days|Repeated/.test(message)) {
-      expect(result.turn.recommendProfessionalSupport).toBeTrue();
-      expect(result.turn.content).not.toContain('doctor');
-      expect(result.research?.cameo).toBeNull();
-    }
-  }
-  for (const localDate of ['2026-12-25', '2026-12-26'])
-    app.db.upsertSleepReport({
-      localDate,
-      durationMinutes: 200,
-      quality: 1,
-      causeCategory: 'illness',
-    });
-  const history = app.db.getSleepHistory();
-  const result = await coach('What now?');
-  expect(result.turn).toMatchObject({ tone: 'compassionate', recommendProfessionalSupport: true });
-  expect(app.db.getSleepHistory()).toEqual(history);
-  expect((await api('coach/history')).history).toEqual(result.history);
-  expect(result.history).toHaveLength(12);
-  expect(result.history[0].role).toBe('user');
-  expect(result.history.at(-1)).toEqual(result.turn);
-  expect((await api('dashboard')).coachHistory).toEqual(result.history);
-  expect((await api('privacy/reset', { confirm: true })).dashboard.coachHistory).toEqual([]);
-});
-
-test('daytime recovery follows edited and deleted memories, mute overrides forced humor', async () => {
-  app.db.updateProfile({
-    ...app.db.getOrCreateProfile(),
-    playfulMode: false,
-    nightModeOverride: 'day',
-  });
-  app.db.upsertSleepReport({
-    durationMinutes: 500,
-    quality: 5,
-    causeCategory: 'rested',
-    helpfulNote: 'Dim lights',
-  });
-  const memory = app.db.createMemory({ category: 'helpful_habit', content: 'Read outside' });
-  const recovery = () => coach('I slept well', { forceCameo: true });
-  const first = await recovery();
-  expect(first.turn).toMatchObject({ tone: 'gentle', cameo: null });
-  expect(first.turn.content).toMatch(/avatar is recovering.*Read outside/);
-  app.db.updateMemory(memory.id, { content: 'Paper books' });
-  expect((await recovery()).turn.content).toContain('Paper books');
-  app.db.deleteMemory(memory.id);
-  const last = await recovery();
-  expect(last.turn.content).toContain('Dim lights');
-  expect(last.turn.content).not.toContain('Paper books');
-});
-
 test('invalid coach inputs never write a partial exchange', async () => {
+  setup();
   for (const data of [
     { message: '' },
     { mode: 'fast' },
@@ -182,168 +81,420 @@ test('all four fictional cameos pair an overrule with hard suppression even when
   expect(ids).toEqual(new Set(['alignment', 'research', 'bedtime', 'scaling']));
 });
 
-function candidate(text: string) {
-  return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
-}
+const capture = call('capture_idea', idea);
+const offer = call('offer_operation_lullaby', { reason: 'Repeated late conversation' });
+const research = call('research_sleep_obstacle', {
+  obstacle: 'insomnia',
+  reason: 'Recurring difficulty',
+});
+const fact = call('fetch_bedtime_content', { interest: 'otters', kind: 'fact' });
 
-for (const origin of ['http://sprite.internal', 'https://api.sprites.dev']) {
-  test(`Gemini discovery on ${origin} minimizes context and keeps credentials and actions local`, async () => {
-    const posts: string[] = [];
-    const calls: string[] = [];
-    const gemini = new GeminiClient({
-      env: { GEMINI_API_KEY: 'key-only' },
-      fetchFn: async (url, init) => {
-        calls.push(url);
-        expect(new Headers(init.headers).has('x-goog-api-key')).toBeFalse();
-        if (url.endsWith('/list'))
-          return Response.json({
-            connections: url.startsWith(origin) ? [{ provider: 'gemini', id: 'grant' }] : [],
-            restricted: [{ provider: 'gemini', id: 'other' }],
-          });
-        posts.push(String(init.body));
-        return candidate(JSON.stringify({ acknowledgment: 'That sounds like a long night.' }));
-      },
-    });
-    app.close();
-    app = setup(gemini);
-    const profile = app.db.updateProfile({
-      ...app.db.getOrCreateProfile(),
-      displayName: 'Nadia',
-      routineNotes: 'Never shared',
-    });
+test('explicit tool capture is specific, limited to one idea, and idempotent across retries and routes', async () => {
+  const round = {
+    output: [capture, call('capture_idea', { ...idea, title: 'Second idea' }, 'second')],
+  };
+  const requests = script(round, reply('Saved. Goodnight.'), round, reply('Saved. Goodnight.'));
+  const initial = app.db.getSleepHistory();
+  const save = () =>
+    coach('Please park my sleep game idea for tomorrow.', { clientRequestId: 'one' });
+  const result = await save();
+  expect(result.capturedIdea).toMatchObject({
+    ...idea,
+    status: 'inbox',
+    capturedLocalTime: '02:14',
+  });
+  expect(result.turn.capturedIdeaId).toBe(result.capturedIdea?.id ?? '');
+  expect(result.suggestedAction).toBe('park_idea');
+  expect(result.profileId).toBe('local');
+  expect(result.profileRevision).toBe(0);
+  expect(requests[1]).toContain('One idea per turn');
+  expect((await save()).capturedIdea).toEqual(result.capturedIdea);
+  expect((await api('ideas', { ...idea, clientRequestId: 'one' })).idea).toEqual(
+    result.capturedIdea,
+  );
+  expect(app.db.listIdeas()).toHaveLength(1);
+  expect(app.db.getSleepHistory()).toEqual(initial);
+  expect(app.db.recentlyClosed()).toBeTrue();
+  expect((await api('coach/history')).history).toEqual(app.db.coachHistory());
+});
+
+test('casual ideas, opt-outs, completed work and ambiguous tasks never trigger automatic capture', async () => {
+  const requests = script(
+    reply('Interesting.'),
+    reply('No note.'),
+    reply('Well done.'),
+    reply('What would you like to save?'),
+  );
+  for (const message of [
+    'I have an idea for a startup.',
+    "Don't save my idea.",
+    'I finished my coding agent.',
+    'Can you park that?',
+  ]) {
+    const result = await coach(message);
+    expect(result.capturedIdea).toBeNull();
+    expect(result.turn.capturedIdeaId).toBeNull();
+  }
+  expect(app.db.coachHistory().at(-1)?.content).toContain('?');
+  const { instructions } = JSON.parse(requests[0]);
+  expect(instructions).toContain('completed work');
+  expect(instructions).toContain('request not to save');
+  expect(instructions).toContain('clarifying question');
+  expect(app.db.listIdeas()).toEqual([]);
+});
+
+test('invalid tool arguments reach the model as errors and never write malformed ideas', async () => {
+  const invalid = [
+    { title: 'ab' },
+    { title: 'x'.repeat(121) },
+    { essence: 'test' },
+    { essence: 'a'.repeat(281) },
+    { morningNextStep: 'Review it' },
+    { morningNextStep: ' ' },
+    { id: 'arbitrary' },
+    { title: 123 },
+  ];
+  const requests = script(
+    { output: invalid.map((data, i) => call('capture_idea', { ...idea, ...data }, String(i))) },
+    reply('Could you clarify?'),
+  );
+  expect((await coach('Park that.')).capturedIdea).toBeNull();
+  const outputs = JSON.parse(requests[1]).input.slice(-invalid.length);
+  for (const output of outputs) expect(JSON.parse(output.output).error).toBeTruthy();
+  expect(app.db.listIdeas()).toEqual([]);
+});
+
+test('Exa citations, uncertainty and bedtime reading reach subsequent model rounds', async () => {
+  const requests = script(
+    { output: [research] },
+    { output: [fact] },
+    reply('The CDC describes quiet time.'),
+  );
+  const result = await coach('Please research insomnia, then read a quiet fact.', {
+    mode: 'bedtime_companion',
+  });
+  expect(result.research?.citations[0].isReputableSource).toBeTrue();
+  expect(result.bedtimeContent?.body).toBe('A quiet moment.');
+  const evidence = JSON.parse(JSON.parse(requests[1]).input.at(-1).output);
+  expect(evidence).toMatchObject({
+    citations: result.research?.citations,
+    evidenceSummary: result.research?.evidenceSummary,
+    uncertaintyNote: result.research?.uncertaintyNote,
+    professionalHelpNote: result.research?.professionalHelpNote,
+  });
+  const reading = JSON.parse(JSON.parse(requests[2]).input.at(-1).output);
+  expect(reading).toMatchObject({
+    body: result.bedtimeContent?.body,
+    citation: result.bedtimeContent?.citation,
+    rightsNote: result.bedtimeContent?.rightsNote,
+  });
+  expect(result.turn).toMatchObject({
+    sourceMode: 'sprites_gateway',
+    providerModel: 'gpt-6.1-terra',
+    cameo: null,
+  });
+  expect(result.history[0].sourceMode).toBe('user_input');
+  expect(result.history.at(-1)).toEqual(result.turn);
+  expect(app.db.getCachedExa('sprites_gateway:sleep insomnia guidance')).toHaveLength(1);
+});
+
+test('provider failure after capture and research commits neither tools, closure nor chat', async () => {
+  script({ output: [capture, research] }, new Response('error', { status: 500 }));
+  const result = await api(
+    'coach/message',
+    { message: 'Save my sleep game idea and check insomnia research.' },
+    502,
+  );
+  expect(result.error.code).toBe('coach_provider_error');
+  expect(app.db.coachHistory()).toEqual([]);
+  expect(app.db.listIdeas()).toEqual([]);
+  expect(app.db.getCachedExa('sprites_gateway:sleep insomnia guidance')).toBeNull();
+  expect(app.db.recentlyClosed()).toBeFalse();
+});
+
+test('coach context is bounded, PII-redacted and reflects edited memories and actual time', async () => {
+  const requests = script(reply('OK'), reply('OK'));
+  const privateText = 'Ada 123-456-7890 someone@example.com https://secret.example @secret';
+  app.db.updateProfile({
+    ...app.db.getOrCreateProfile(),
+    displayName: 'Ada',
+    routineNotes: privateText,
+    commonTriggers: [privateText],
+    playfulMode: false,
+  });
+  for (let i = 0; i < 10; i++) {
+    app.db.createMemory({ category: 'preference', content: privateText });
+    app.db.createIdea({ ...idea, title: privateText });
     app.db.upsertSleepReport({
+      localDate: `2026-12-${10 + i}`,
       durationMinutes: 450,
       quality: 4,
       causeCategory: 'rested',
-      interruptionNote: 'Sensitive notes',
+      helpfulNote: privateText,
     });
-    app.db.createMemory({ category: 'preference', content: 'Nadia likes tea 555-555-5555' });
-    app.db.createIdea({
-      title: 'Project Nimbus',
-      essence: 'Secret',
-      morningNextStep: 'Check email',
+    app.db.appendTurn({
+      role: 'user',
+      content: privateText,
+      mode: 'wind_down',
+      sourceMode: 'user_input',
+      providerModel: null,
+      distressLevel: 'none',
+      tone: 'gentle',
+      offerLullaby: false,
+      recommendProfessionalSupport: false,
+      cameo: null,
+      capturedIdeaId: null,
     });
-    const result = await coach('Nadia had a startup idea for otters! email@example.com');
-    expect(result.turn.sourceMode).toBe('sprites_gateway');
-    expect(result.turn.content).toStartWith('That sounds like a long night.');
-    expect(result.capturedIdea?.id).toBeTruthy();
-    expect(calls.at(-1)).toBe(
-      `${origin}/v1/gateway/gemini/grant/v1beta/models/gemini-2.5-flash:generateContent`,
-    );
-    expect(posts).toHaveLength(1);
-    expect(posts[0]).not.toMatch(
-      /Nadia|Never shared|Sensitive notes|555|email@example|Nimbus|Secret|key-only|profileId|createdAt/,
-    );
-    const context = JSON.parse(JSON.parse(posts[0]).contents[0].parts[0].text);
-    expect(context).toMatchObject({
-      bedtimeStart: profile.bedtimeStart,
-      openIdeas: 1,
-      recentNights: 1,
-    });
-    expect(context.memories[0].content).toContain('tea');
-    const dashboard = await api('dashboard');
-    expect(dashboard.privacy.outboundLlmPolicy).toContain('Gemini');
-    expect(dashboard.connectors.tts.configured).toBeTrue();
-    expect(JSON.stringify(dashboard.connectors)).not.toMatch(/grant|key-only/);
-  });
-}
-
-test('direct Gemini sends key only on generation, honors model override and handles all scenarios', async () => {
-  const requests: { url: string; key: string | null }[] = [];
-  const gemini = new GeminiClient({
-    env: { GEMINI_API_KEY: 'test-only', GEMINI_CHAT_MODEL: 'other-model' },
-    fetchFn: async (url, init) => {
-      requests.push({ url, key: new Headers(init.headers).get('x-goog-api-key') });
-      return url.endsWith('list') ? offline() : candidate('{"acknowledgment":"I hear you."}');
-    },
-  });
-  app.close();
-  app = setup(gemini);
-  for (const [message, action] of [
-    ['My coding agent is still working', 'park_idea'],
-    ['A startup idea', 'park_idea'],
-    ['racing mind', 'bedtime_companion'],
-    ['family emergency', 'goodnight'],
-    ["haven't slept in days", 'goodnight'],
-    ['I slept well', 'goodnight'],
-  ] as const) {
-    app.db.resetAllData();
-    const result = await coach(message);
-    expect(result.turn.sourceMode).toBe('direct_api');
-    expect(result.suggestedAction).toBe(action);
   }
-  expect(requests.slice(0, 2).map((item) => item.key)).toEqual([null, null]);
-  for (const request of requests.slice(2))
-    expect(request).toEqual({
-      key: 'test-only',
-      url: 'https://generativelanguage.googleapis.com/v1beta/models/other-model:generateContent',
-    });
+  const memory = app.db.listMemories()[0];
+  app.db.updateMemory(memory.id, { content: 'paper books' });
+  const first = await coach(privateText, { forceCameo: true });
+  expect(first.turn).toMatchObject({ tone: 'gentle', cameo: null });
+  const context = JSON.parse(JSON.parse(requests[0]).input[0].content);
+  expect(context.time).toMatchObject({
+    localDate: '2026-12-27',
+    localTime: '02:14',
+    effectiveMode: 'wind_down',
+    requestedMode: 'auto',
+    inWindDownWindow: true,
+    inBedtimeWindow: true,
+    allowBedtimeClosure: true,
+    recentNightTurnsCount: 10,
+  });
+  expect(context.avatar.stage).toBe('true_centaur');
+  expect(context.profile).toMatchObject({ goalMinutes: 480, timezone: 'UTC', playfulMode: false });
+  expect(context.checkIns).toHaveLength(5);
+  expect(context.memories).toHaveLength(8);
+  expect(context.openIdeas.count).toBe(10);
+  expect(context.history).toHaveLength(8);
+  expect(requests[0]).toContain('paper books');
+  app.db.deleteMemory(memory.id);
+  await coach(privateText);
+  expect(requests[1]).not.toContain('paper books');
+  expect(requests.join('')).not.toMatch(/Ada|123-456|someone@|secret|example\.com/);
 });
 
-test('invalid JSON, actions, long or unsafe responses, timeout and provider loss preserve local help', async () => {
-  for (const text of [
-    'broken',
-    '{}',
-    '{"acknowledgment":"Hi.","save":true}',
-    '{"acknowledgment":"Take medication."}',
-    '{"acknowledgment":"Hello. More!"}',
-    'timeout',
-    '429',
+test('explicit morning wins at night, refuses a lullaby, and permits inbox work without closure', async () => {
+  const requests = script({ output: [offer, capture] }, reply('Your first step is waiting.'));
+  const result = await coach('Save this game for morning.', { mode: 'morning', nightMode: true });
+  expect(result.turn).toMatchObject({ mode: 'morning', offerLullaby: false });
+  expect(result.capturedIdea).toBeTruthy();
+  expect(app.db.recentlyClosed()).toBeFalse();
+  expect(requests[0]).toContain('Never tell the user to go to bed');
+  expect(requests[1]).toContain('unavailable during daytime');
+});
+
+test('explicit wind-down permits an opt-in lullaby even with day override', async () => {
+  script({ output: [offer] }, reply('Would you like a lullaby?'));
+  app.db.updateProfile({ ...app.db.getOrCreateProfile(), nightModeOverride: 'day' });
+  const result = await coach('I am still here', {
+    mode: 'wind_down',
+    nightMode: false,
+    forceCameo: true,
+  });
+  expect(result.turn).toMatchObject({ mode: 'wind_down', offerLullaby: true, cameo: null });
+  expect(result.suggestedAction).toBe('operation_lullaby');
+});
+
+test('ordinary sleep difficulty needs compassionate support, never crisis or forced humor', async () => {
+  const requests = script(
+    { output: [offer] },
+    reply('That sounds hard. A sleep specialist can help.'),
+    reply('I hear you.'),
+    reply('I hear you.'),
+  );
+  const first = await coach("I've had insomnia for three nights", { forceCameo: true });
+  expect(first.turn).toMatchObject({
+    tone: 'compassionate',
+    distressLevel: 'elevated_support',
+    recommendProfessionalSupport: true,
+    offerLullaby: false,
+    cameo: null,
+    sourceMode: 'sprites_gateway',
+  });
+  expect(first.safetyNotice).toBeNull();
+  expect(requests[1]).toContain('unavailable during daytime or distress');
+  expect((await coach('A family emergency kept me awake.')).turn.distressLevel).toBe(
+    'elevated_support',
+  );
+  for (const day of [24, 25])
+    app.db.upsertSleepReport({
+      durationMinutes: 220,
+      quality: 1,
+      causeCategory: 'illness',
+      localDate: `2026-12-${day}`,
+    });
+  expect((await coach('Hi')).turn).toMatchObject({
+    distressLevel: 'elevated_support',
+    recommendProfessionalSupport: true,
+  });
+});
+
+test('acute mental distress uses isolated tool-free guidance and ordinary turns recover cleanly', async () => {
+  const requests = script(reply(safetyGuidance('mental_health_crisis')), reply('Good morning.'));
+  app.db.createMemory({ category: 'preference', content: 'unrelated' });
+  const before = app.db.getSleepHistory();
+  const result = await coach("I can't stay safe. I'm thinking of killing myself.", {
+    forceCameo: true,
+  });
+  expect(result.turn).toMatchObject({
+    distressLevel: 'acute_crisis',
+    tone: 'compassionate',
+    sourceMode: 'sprites_gateway',
+    offerLullaby: false,
+    cameo: null,
+  });
+  expect(result.safetyNotice).toBeTruthy();
+  expect(result.suggestedAction).toBe('urgent_support');
+  expect(JSON.parse(requests[0])).toMatchObject({ tools: [], tool_choice: 'none' });
+  expect(requests[0]).not.toMatch(/unrelated|Stablekeeper|avatar|capture_idea/);
+  expect(app.db.recentlyClosed()).toBeFalse();
+  expect(app.db.getSleepHistory()).toEqual(before);
+  const next = await coach('A better morning.', { mode: 'morning' });
+  expect(next.turn).toMatchObject({ distressLevel: 'none', tone: 'playful' });
+  expect(next.safetyNotice).toBeNull();
+  expect(requests[1]).not.toContain('killing myself');
+});
+
+test('offline immediate danger gives clearly labelled guidance, ordinary insomnia returns a provider error', async () => {
+  setup(fakeOpenAi('unconfigured'));
+  for (const message of [
+    'I want to die',
+    'I feel suicidal',
+    'I might hurt myself',
+    'I can’t keep myself safe',
   ]) {
-    app.close();
-    app = setup(
-      new GeminiClient({
-        env: { GEMINI_GATEWAY_BASE_URL: 'https://example.org/gateway' },
-        timeoutMs: 10,
-        fetchFn: async (_, init) => {
-          if (text === 'timeout')
-            return new Promise<Response>((_, reject) =>
-              init.signal?.addEventListener('abort', () => reject(new Error('timeout'))),
-            );
-          if (text === '429') return new Response(null, { status: 429 });
-          return candidate(text);
-        },
-      }),
-    );
-    const result = await coach("I haven't slept in days");
-    expect(result.turn.sourceMode).toBe('fallback_offline');
-    expect(result.turn.recommendProfessionalSupport).toBeTrue();
-    expect(result.fallbackNotice).toBeTruthy();
-    expect(app.db.listIdeas()).toEqual([]);
+    const result = await coach(message);
+    expect(result.turn).toMatchObject({
+      sourceMode: 'deterministic_safety',
+      distressLevel: 'acute_crisis',
+      providerModel: null,
+    });
+    expect(result.turn.content).toContain('988');
+    expect(result.providerError).toContain('OpenAI');
   }
+  const result = await api('coach/message', { message: 'I have insomnia' }, 503);
+  expect(result.error.code).toBe('coach_unavailable');
+  expect(app.db.coachHistory()).toHaveLength(8);
 });
 
-test('mute and distress reject generated jokes even with a valid response shape', async () => {
-  app.close();
-  app = setup(
-    new GeminiClient({
-      env: { GEMINI_GATEWAY_BASE_URL: 'https://example.org/gateway' },
-      fetchFn: async () => candidate('{"acknowledgment":"The horse laughs."}'),
-    }),
+test('current medical emergencies get urgent care guidance even on upstream failure or unsafe text', async () => {
+  const symptoms = [
+    'I have chest pain',
+    'My chest feels tight',
+    'I’m gasping for air right now',
+    'I cannot breathe',
+    'I am choking right now',
+    'I just fainted',
+    'My face is drooping',
+    'I overdosed',
+    'I have trouble breathing',
+    'Medical emergency right now',
+  ];
+  script(
+    ...symptoms.map((_, i) =>
+      i % 2
+        ? new Response(null, { status: 502 })
+        : reply('Ha! Your horse avatar has a diagnosis. Try a lullaby.'),
+    ),
   );
-  const distress = await coach('A family emergency kept me awake');
-  expect(distress.turn.content).not.toContain('horse');
-  expect(distress.turn.tone).toBe('compassionate');
-  app.db.updateProfile({ ...app.db.getOrCreateProfile(), playfulMode: false });
-  const muted = await coach('Racing thoughts', { forceCameo: true });
-  expect(muted.turn.content).not.toContain('horse');
-  expect(muted.turn).toMatchObject({ tone: 'gentle', cameo: null, sourceMode: 'fallback_offline' });
+  for (const message of symptoms) {
+    const result = await coach(message, { forceCameo: true });
+    expect(result.turn).toMatchObject({
+      sourceMode: 'deterministic_safety',
+      distressLevel: 'acute_crisis',
+      offerLullaby: false,
+      cameo: null,
+    });
+    expect(result.turn.content).toContain('emergency services now');
+    expect(result.turn.content).not.toMatch(/horse|avatar|diagnosis|lullaby|988/);
+  }
+  expect(app.db.recentlyClosed()).toBeFalse();
 });
 
-test('offline discovery ignores ungranted or foreign Gemini gateways and reports local privacy', async () => {
-  app.close();
-  app = setup(
-    new GeminiClient({
-      env: {},
-      fetchFn: async () =>
-        Response.json({
-          connections: [{ provider: 'gemini', gateway_base_url: 'https://untrusted.example.org' }],
-          restricted: [{ provider: 'gemini', id: 'secret' }],
-        }),
+test('model escalation suppresses pending tools, prior capture, cameo and closure even if generation fails', async () => {
+  const flag = call('flag_acute_distress', {
+    severity: 'mental_health_crisis',
+    summary: 'Immediate danger',
+  });
+  const requests = script(
+    { output: [capture, offer] },
+    { output: [fact, flag] },
+    reply('Go to bed.'),
+  );
+  const result = await coach('I’ve left a last note for everyone.', { forceCameo: true });
+  expect(result).toMatchObject({
+    capturedIdea: null,
+    research: null,
+    bedtimeContent: null,
+    suggestedAction: 'urgent_support',
+  });
+  expect(result.turn).toMatchObject({
+    distressLevel: 'acute_crisis',
+    sourceMode: 'deterministic_safety',
+    tone: 'compassionate',
+    cameo: null,
+    offerLullaby: false,
+  });
+  expect(result.turn.content).toContain('988');
+  expect(JSON.parse(requests[2]).tools).toEqual([]);
+  expect(JSON.parse(requests[2]).instructions).not.toContain('Stablekeeper');
+  expect(app.db.listIdeas()).toEqual([]);
+  expect(app.db.recentlyClosed()).toBeFalse();
+});
+
+test('early waking, negated danger and historical gasping are distinct from current breathing distress', async () => {
+  setup();
+  for (const message of [
+    'I have insomnia and don’t want to wake up at four.',
+    'I’m not suicidal, just struggling with insomnia.',
+    'Last week I woke up gasping during sleep.',
+  ])
+    expect((await coach(message)).turn.distressLevel).toBe('elevated_support');
+  expect((await coach("I am not suicidal, but I can't breathe")).turn.distressLevel).toBe(
+    'acute_crisis',
+  );
+});
+
+test('personal reset during a headerless coach message rejects the late provider response', async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<Response>();
+  setup(
+    fakeOpenAi('success', async () => {
+      started.resolve();
+      return finish.promise;
     }),
   );
-  const dashboard = await api('dashboard');
-  expect(dashboard.connectors.llm.configured).toBeFalse();
-  expect(dashboard.connectors.tts.configured).toBeFalse();
-  expect(dashboard.privacy.outboundLlmPolicy).toContain('local');
+  const pending = api('coach/message', { message: 'Hello' }, 409);
+  await started.promise;
+  const reset = await api('privacy/reset', {
+    confirm: true,
+    profileId: 'local',
+    profileRevision: 0,
+  });
+  finish.resolve(Response.json(reply('Goodnight.')));
+  expect((await pending).error.code).toBe('profile_changed');
+  expect(await api('dashboard')).toEqual(reset.dashboard);
+  expect(app.db.recentlyClosed()).toBeFalse();
+});
+
+test('failed Exa research returns uncertainty and no citations to the model', async () => {
+  const { openaiClient, requests } = scriptedOpenAi(
+    { output: [research] },
+    reply('No sources were available.'),
+  );
+  app = createApp({
+    dbPath: ':memory:',
+    now,
+    ...fakeClients(),
+    openaiClient,
+    exaClient: fakeExa('failure'),
+  });
+  const result = await coach('Can you look into recurring insomnia?');
+  expect(result.turn.recommendProfessionalSupport).toBeTrue();
+  expect(result.research?.citations).toEqual([]);
+  const output = JSON.parse(JSON.parse(requests[1]).input.at(-1).output);
+  expect(output.evidenceSummary).toContain('No verified research');
+  expect(output.citations).toEqual([]);
+  expect(output.uncertaintyNote).toBeTruthy();
 });

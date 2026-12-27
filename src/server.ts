@@ -1,6 +1,8 @@
 import { dirname, join } from 'node:path';
 import {
   SleepDatabase,
+  profileChanged,
+  type ProfileBinding,
   choice,
   InputError,
   inputObject,
@@ -9,10 +11,10 @@ import {
   readText,
 } from './db/database';
 import { buildCheckInFeedback, buildIdeaClosureMessage } from './domain/copy';
-import { localDate, isInBedtimeWindow, isInWindDownWindow } from './domain/dates';
+import { localDate, resolveCoachTimeContext } from './domain/dates';
 import { isInvoluntary, hasRecurringInsomnia, replaySleepHistory } from './domain/progression';
-import { DemoController } from './domain/demo';
-import { GeminiClient } from './integrations/gemini';
+import { DemoController, demoConnectors } from './domain/demo';
+import { ProviderError } from './integrations/coach-policy';
 import { OpenAiClient } from './integrations/openai';
 import { SpeechifyClient } from './integrations/speechify';
 import { StablekeeperCoach } from './integrations/coach';
@@ -21,7 +23,7 @@ import type {
   SleepCheckInResponse,
   ApiErrorResponse,
   DashboardState,
-  UserProfile,
+  ConnectorStatusSummary,
 } from './domain/types';
 import { ExaClient } from './integrations/exa';
 
@@ -29,8 +31,7 @@ interface AppOptions {
   dbPath?: string;
   now?: () => Date;
   exaClient?: Pick<ExaClient, 'status' | 'researchSleepObstacle' | 'fetchBedtimeContent'>;
-  openaiClient?: Pick<OpenAiClient, 'status' | 'generateCoachJson'>;
-  geminiClient?: Pick<GeminiClient, 'status' | 'generateCoachJson' | 'synthesizeTtsWav'>;
+  openaiClient?: Pick<OpenAiClient, 'status' | 'generate'>;
   speechifyClient?: Pick<SpeechifyClient, 'status' | 'synthesizeSpeech'>;
   publicDir?: string;
 }
@@ -67,9 +68,39 @@ async function readBody(request: Request) {
   return inputObject(value);
 }
 
-function atNight(profile: UserProfile, now: Date) {
-  if (profile.nightModeOverride !== 'auto') return profile.nightModeOverride === 'night';
-  return isInWindDownWindow(now, profile.timezone, profile.bedtimeStart, profile.bedtimeEnd);
+const sessionCookie = 'rcpp_demo_session';
+const cookieAttributes = 'HttpOnly; SameSite=Lax; Path=/';
+
+function demoSessionId(request: Request) {
+  const cookie = request.headers
+    .get('cookie')
+    ?.split(';')
+    .map((entry) => entry.trim())
+    .find((entry) => entry.startsWith(`${sessionCookie}=`));
+  const value = cookie?.slice(sessionCookie.length + 1);
+  return value && /^[0-9a-f-]{16,64}$/i.test(value) ? value : undefined;
+}
+
+function checkHeaders(headers: Headers, binding: ProfileBinding, reset: boolean) {
+  const id = headers.get('X-RCPP-Profile-Id');
+  const revision = headers.get('X-RCPP-Profile-Revision');
+  if (id === null && revision === null) return false;
+  if (reset && (!id || !revision)) throw new InputError('Provide profileId and profileRevision.');
+  if (id !== binding.profileId || revision !== String(binding.profileRevision)) profileChanged();
+  return true;
+}
+
+function confirmReset(data: Record<string, unknown>, binding: ProfileBinding, hasHeaders: boolean) {
+  if (data.confirm !== true) throw new InputError('Confirm reset with true.', 422, 'confirm');
+  if (hasHeaders && !('profileId' in data) && !('profileRevision' in data)) return;
+  if (
+    typeof data.profileId !== 'string' ||
+    !data.profileId ||
+    !Number.isSafeInteger(data.profileRevision)
+  )
+    throw new InputError('Provide profileId and profileRevision.');
+  if (data.profileId !== binding.profileId || data.profileRevision !== binding.profileRevision)
+    profileChanged();
 }
 
 async function browserScript() {
@@ -83,9 +114,8 @@ async function browserScript() {
 export function createApp(options: AppOptions = {}) {
   const clock = options.now ?? (() => new Date());
   const db = new SleepDatabase(options.dbPath, clock);
-  const exa = options.exaClient ?? new ExaClient({ db, now: () => clock().getTime() });
+  const exa = options.exaClient ?? new ExaClient({ now: () => clock().getTime() });
   const openai = options.openaiClient ?? new OpenAiClient({ now: () => clock().getTime() });
-  const gemini = options.geminiClient ?? new GeminiClient({ now: () => clock().getTime() });
   const audioCacheDir =
     options.dbPath && options.dbPath !== ':memory:'
       ? join(dirname(options.dbPath), 'audio')
@@ -95,76 +125,53 @@ export function createApp(options: AppOptions = {}) {
   const speechify =
     options.speechifyClient ??
     new SpeechifyClient({ cacheDir: audioCacheDir, now: () => clock().getTime() });
-  const coachBrain: Pick<GeminiClient, 'generateCoachJson'> = {
-    async generateCoachJson(context) {
-      const fromOpenAi = await openai.generateCoachJson(context);
-      if (fromOpenAi) return fromOpenAi;
-      return gemini.generateCoachJson(context);
-    },
-  };
-  const coach = new StablekeeperCoach(db, coachBrain, exa);
-  const lullaby = new LullabyService(gemini, speechify);
-  const demo = new DemoController(db, coach, exa, dashboard);
+  const coach = new StablekeeperCoach(db, openai, exa);
+  const lullaby = new LullabyService(speechify);
+  const demo = new DemoController(db, dashboard);
   const publicDir = options.publicDir ?? join(import.meta.dir, '../public');
   const script = browserScript().catch(() => null);
 
-  async function connectorStatus() {
-    const [sources, llmPrimary, models, ttsPrimary] = await Promise.all([
+  async function connectorStatus(): Promise<ConnectorStatusSummary> {
+    const [{ exa: source }, llm, tts] = await Promise.all([
       exa.status(),
       openai.status(),
-      gemini.status(),
       speechify.status(),
     ]);
-    return {
-      ...sources,
-      ...models,
-      llm: llmPrimary.configured ? llmPrimary : models.llm,
-      tts: ttsPrimary.configured ? ttsPrimary : models.tts,
-    };
+    return { exa: source, llm, tts, suno: { configured: false, detail: 'Audio is off.' } };
   }
 
-  async function dashboard(now: Date): Promise<DashboardState> {
-    const revision = db.revision;
-    const connectors = await connectorStatus();
-    db.assertRevision(revision);
-    const profile = db.getOrCreateProfile();
-    const { reports, avatar } = db.getSleepHistory();
+  function dashboard(
+    now: Date,
+    profileId: string,
+    connectors: ConnectorStatusSummary,
+  ): DashboardState {
+    const profile = db.getOrCreateProfile(profileId);
+    const { reports, avatar } = db.getSleepHistory(profileId);
     const latest = reports[0];
-    const bedtimeWindow = isInBedtimeWindow(
-      now,
-      profile.timezone,
-      profile.bedtimeStart,
-      profile.bedtimeEnd,
-    );
+    const time = resolveCoachTimeContext(profile, now);
     return {
       profile,
+      profileRevision: db.revision(profileId),
       avatar,
       recentReports: reports.slice(0, 14),
-      ideas: db.listIdeas(),
-      memories: db.listMemories(),
-      coachHistory: db.coachHistory(),
+      ideas: db.listIdeas(profileId),
+      memories: db.listMemories(profileId),
+      coachHistory: db.coachHistory(profileId),
       connectors,
-      ...db.demoState(),
-      todayLocalDate: localDate(now, profile.timezone),
-      isBedtimeWindow: bedtimeWindow,
-      isWindDownWindow: isInWindDownWindow(
-        now,
-        profile.timezone,
-        profile.bedtimeStart,
-        profile.bedtimeEnd,
-      ),
+      ...db.demoState(profileId),
+      todayLocalDate: time.localDate,
+      isBedtimeWindow: time.inBedtimeWindow,
+      isWindDownWindow: time.inWindDownWindow,
       latestFeedback: latest
         ? buildCheckInFeedback(latest, avatar, profile, hasRecurringInsomnia(reports, latest))
         : null,
       privacy: {
-        storageLocation: 'SQLite on this server, shared by everyone with access to this app.',
+        storageLocation:
+          'SQLite on this private server. Personal data is shared by everyone with access. Each demo session has separate simulated data.',
         outboundExaPolicy:
           'Research and bedtime requests send only general topic keywords and public source URLs to Exa.',
-        outboundLlmPolicy: connectors.llm.configured
-          ? `${connectors.llm.detail.startsWith('OpenAI') ? 'OpenAI (gpt-6.1-terra)' : connectors.llm.detail.startsWith('Gemini') ? 'Gemini' : 'The configured AI model'} receives your current coach message, recent editable memories, avatar stage, bedtime window, tone and summary counts. Leave identifying details out of messages and memories.${connectors.tts.configured ? ' Optional Operation Lullaby speech sends only fixed fictional verses.' : ''}`
-          : connectors.tts.configured
-            ? 'Coach replies stay local. No profile, sleep notes or memories are sent to a model. Optional Operation Lullaby speech sends only fixed fictional verses.'
-            : 'Coach replies stay local. No profile, sleep notes or memories are sent to a model.',
+        outboundLlmPolicy:
+          'The guided tour uses scripted examples and pre-recorded audio. Interactive coach messages can send OpenAI your message, sleep settings, local time, recent check-ins, avatar progress, editable memories, open idea titles, recent chat and relevant research. Leave out identifying details. Speechify narration uses only fixed fictional verses.',
         canResetAllData: true,
       },
     };
@@ -180,19 +187,16 @@ export function createApp(options: AppOptions = {}) {
     });
   }
 
-  function supportContext(now: Date) {
-    const profile = db.getOrCreateProfile();
-    const { avatar, reports } = db.getSleepHistory();
+  function supportContext(now: Date, profileId: string) {
+    const profile = db.getOrCreateProfile(profileId);
+    const { avatar, reports } = db.getSleepHistory(profileId);
     const distress =
       avatar.recentPoorInvoluntaryCount >= 2 ||
       (!!reports[0] && isInvoluntary(reports[0].causeCategory));
-    return { profile, distress, night: atNight(profile, now) };
+    return { profile, distress, night: resolveCoachTimeContext(profile, now).isNightContext };
   }
 
-  const routes: Record<
-    string,
-    (data: Record<string, unknown>, now: Date) => Response | Promise<Response>
-  > = {
+  const reads: Record<string, (now: Date, profileId: string) => Response | Promise<Response>> = {
     'GET /': () => publicFile(true),
     'GET /styles.css': () => publicFile(false),
     'GET /assets/app.js': async () => {
@@ -202,7 +206,7 @@ export function createApp(options: AppOptions = {}) {
         headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
       });
     },
-    'GET /api/health': async (_, now) =>
+    'GET /api/health': async (now) =>
       json({
         status: 'ok',
         version: '1.0.0',
@@ -210,17 +214,33 @@ export function createApp(options: AppOptions = {}) {
         connectors: await connectorStatus(),
       }),
     'GET /api/integrations/status': async () => json(await connectorStatus()),
-    'GET /api/dashboard': async (_, now) => json(await dashboard(now)),
-    'PUT /api/profile': (data, now) => {
-      const profile = db.updateProfile(data);
+
+    'GET /demo-lullaby.mp3': async () => {
+      const file = Bun.file(join(publicDir, 'demo-lullaby.mp3'));
+      if (!(await file.exists())) return errorResponse(404, 'Demo audio not found.');
+      return new Response(file, {
+        headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(file.size) },
+      });
+    },
+    'GET /api/sleep': (_, id) => json(db.getSleepHistory(id)),
+    'GET /api/coach/history': (_, id) => json({ history: db.coachHistory(id) }),
+    'GET /api/ideas': (_, id) => json({ ideas: db.listIdeas(id) }),
+    'GET /api/memories': (_, id) => json({ memories: db.listMemories(id) }),
+  };
+
+  const writes: Record<
+    string,
+    (data: Record<string, unknown>, now: Date, profileId: string) => Response
+  > = {
+    'PUT /api/profile': (data, now, profileId) => {
+      const profile = db.updateProfile(data, profileId);
       return json({ profile, todayLocalDate: localDate(now, profile.timezone) });
     },
-    'GET /api/sleep': () => json(db.getSleepHistory()),
-    'POST /api/sleep': (data, now) => {
-      const result = db.upsertSleepReport(data, now);
+    'POST /api/sleep': (data, now, profileId) => {
+      const result = db.upsertSleepReport(data, now, profileId);
       const { report, avatar } = result;
-      const profile = db.getOrCreateProfile();
-      const { reports } = db.getSleepHistory();
+      const profile = db.getOrCreateProfile(profileId);
+      const { reports } = db.getSleepHistory(profileId);
       const editedEarlierNight = report.localDate !== avatar.lastReportDate;
       const historical = editedEarlierNight
         ? reports.filter((row) => row.localDate <= report.localDate)
@@ -247,25 +267,10 @@ export function createApp(options: AppOptions = {}) {
         editedEarlierNight,
       } satisfies SleepCheckInResponse);
     },
-    'GET /api/coach/history': () => json({ history: db.coachHistory() }),
-    'POST /api/coach/message': async (data, now) => {
-      return json(await coach.message(data, now, atNight(db.getOrCreateProfile(), now)));
-    },
-    'POST /api/lullaby': async (data) => {
-      const revision = db.revision;
-      const result = await lullaby.create(data);
-      db.assertRevision(revision);
-      db.markClosure();
-      return json(result);
-    },
-    'POST /api/demo/step': async (data, now) =>
-      json(await demo.step(parseDemoStep(data.step), now)),
-    'POST /api/demo/exit': async (_, now) => json(await demo.exit(now)),
-    'GET /api/ideas': () => json({ ideas: db.listIdeas() }),
-    'POST /api/ideas': (data, now) => {
-      const idea = db.createIdea(data);
-      const { profile, distress, night } = supportContext(now);
-      if (night) db.markClosure();
+    'POST /api/ideas': (data, now, profileId) => {
+      const idea = db.createIdea(data, profileId);
+      const { profile, distress, night } = supportContext(now, profileId);
+      if (night) db.markClosure(profileId);
       const closureMessage = buildIdeaClosureMessage(
         idea,
         { ...profile, playfulMode: profile.playfulMode && !distress },
@@ -273,82 +278,168 @@ export function createApp(options: AppOptions = {}) {
       );
       return json({ idea, closureMessage });
     },
-    'GET /api/memories': () => json({ memories: db.listMemories() }),
-    'POST /api/memories': (data) => json({ memory: db.createMemory(data) }),
-    'POST /api/privacy/reset': async (data, now) => {
-      if (data.confirm !== true) throw new InputError('Confirm reset with true.', 422, 'confirm');
-      db.resetAllData();
-      return json({ reset: true, dashboard: await dashboard(now) });
-    },
-    'POST /api/research': async (data, now) => {
+    'POST /api/memories': (data, _, profileId) =>
+      json({ memory: db.createMemory(data, profileId) }),
+  };
+
+  async function queryExa(
+    path: string,
+    data: Record<string, unknown>,
+    now: Date,
+    binding: ProfileBinding,
+  ) {
+    const { profileId } = binding;
+    const cache = db.stageExaCache(profileId);
+    async function research() {
       const obstacle = readText(data.obstacle, 'obstacle');
       const distressMode =
         data.distressMode === undefined ? false : readBoolean(data.distressMode, 'distressMode');
       const postClosureOrLullaby =
         data.postClosureOrLullaby !== undefined &&
         readBoolean(data.postClosureOrLullaby, 'postClosureOrLullaby');
-      const { profile, distress } = supportContext(now);
+      const { profile, distress } = db.snapshot(binding, () => supportContext(now, profileId));
       return json(
         await exa.researchSleepObstacle(obstacle, {
+          cache,
           distressMode: distressMode || distress,
           playfulMode: profile.playfulMode,
           forceCameo:
             data.forceCameo === undefined ? undefined : readBoolean(data.forceCameo, 'forceCameo'),
-          postClosureOrLullaby: db.recentlyClosed() || postClosureOrLullaby,
+          postClosureOrLullaby: db.recentlyClosed(profileId) || postClosureOrLullaby,
         }),
       );
-    },
-    'POST /api/bedtime-content': async (data) => {
+    }
+    async function bedtime() {
       const interest =
         data.interest === undefined ? '' : readText(data.interest, 'interest', 500, true);
       const kind =
         data.kind === undefined
           ? 'any'
           : choice(data.kind, 'kind', ['any', 'story', 'poem', 'fact']);
-      return json(await exa.fetchBedtimeContent(interest, kind));
-    },
-  };
+      return json(await exa.fetchBedtimeContent(interest, kind, cache));
+    }
+    const response = await (path === '/api/research' ? research() : bedtime());
+    db.commit(binding, cache.flush);
+    return response;
+  }
 
-  async function handle(request: Request) {
-    const path = new URL(request.url).pathname;
-    const method = request.method === 'HEAD' ? 'GET' : request.method;
+  function editResource(
+    method: string,
+    path: string,
+    data: Record<string, unknown>,
+    profileId: string,
+  ) {
+    const match = /^\/api\/(sleep|ideas|memories)\/([^/]+)$/.exec(path);
+    if (!match) return errorResponse(404, 'Route not found.');
+    const [, resource, id] = match;
+    if (method === 'DELETE') {
+      if (resource === 'sleep') return json(db.deleteSleepReport(id, profileId));
+      return json({
+        deleted:
+          resource === 'ideas' ? db.deleteIdea(id, profileId) : db.deleteMemory(id, profileId),
+      });
+    }
+    if (method === 'PATCH' && resource !== 'sleep')
+      return json(
+        resource === 'ideas'
+          ? { idea: db.updateIdea(id, data, profileId) }
+          : { memory: db.updateMemory(id, data, profileId) },
+      );
+    return errorResponse(404, 'Route not found.');
+  }
+
+  async function read(path: string, now: Date, binding: ProfileBinding) {
+    const { profileId } = binding;
+    if (path === '/api/dashboard') {
+      const connectors = profileId === 'local' ? await connectorStatus() : demoConnectors;
+      return db.commit(binding, () => json(dashboard(now, profileId, connectors)));
+    }
     const audioMatch = /^\/api\/audio\/([^/]+)$/.exec(path);
-    if (method === 'GET' && audioMatch) {
+    if (audioMatch && profileId === 'local') {
       const audio = lullaby.audio(audioMatch[1]);
       if (!audio) return errorResponse(404, 'Audio not found.');
       return new Response(audio.bytes.slice(), {
         headers: {
           'Content-Type': audio.contentType,
-          'Cache-Control': 'public, max-age=3600',
+          'Cache-Control': 'private, max-age=3600',
           'Content-Length': String(audio.bytes.byteLength),
         },
       });
     }
-    const route = routes[`${method} ${path}`];
-    const revision = db.revision;
-    if (route) {
-      const needsBody = method === 'PUT' || (method === 'POST' && path !== '/api/demo/exit');
-      const data = needsBody ? await readBody(request) : {};
-      db.assertRevision(revision);
-      return route(data, clock());
+
+    const route = reads[`GET ${path}`];
+    return route ? route(now, profileId) : errorResponse(404, 'Route not found.');
+  }
+
+  async function resetProfile(now: Date, binding: ProfileBinding) {
+    const { profileId } = binding;
+    const connectors = profileId === 'local' ? await connectorStatus() : demoConnectors;
+    return db.commit(binding, () => {
+      db.resetAllData(profileId);
+      return json({
+        reset: true,
+        scope: profileId === 'local' ? 'local' : 'demo',
+        dashboard: dashboard(now, profileId, connectors),
+      });
+    });
+  }
+
+  async function playLullaby(data: Record<string, unknown>, now: Date, binding: ProfileBinding) {
+    const { profileId } = binding;
+    const result = await lullaby
+      .create(data, { isDemo: profileId !== 'local' })
+      .catch((error: unknown) => {
+        db.assertCurrent(binding);
+        throw error;
+      });
+    return db.commit(binding, () => {
+      if (supportContext(now, profileId).night) db.markClosure(profileId);
+      return json(result);
+    });
+  }
+
+  async function handle(request: Request) {
+    const path = new URL(request.url).pathname;
+    const { method } = request;
+    const now = clock();
+    const session = demoSessionId(request);
+    const demoProfileId = session ? `demo:${session}` : undefined;
+    const binding = db.bindProfile(demoProfileId);
+    const { profileId } = binding;
+    if (method === 'HEAD' || method === 'GET') return read(path, now, binding);
+    const route = `${method} ${path}`;
+    if (route === 'POST /api/demo/step') {
+      const step = parseDemoStep((await readBody(request)).step);
+      const id = session ?? crypto.randomUUID();
+      const response = json(demo.step(`demo:${id}`, step, now));
+      response.headers.set('Set-Cookie', `${sessionCookie}=${id}; ${cookieAttributes}`);
+      return response;
     }
-    const match = /^\/api\/(sleep|ideas|memories)\/([^/]+)$/.exec(path);
-    if (!match) return errorResponse(404, 'Route not found.');
-    const [, resource, id] = match;
-    if (request.method === 'DELETE') {
-      if (resource === 'sleep') return json(db.deleteSleepReport(id));
-      return json({ deleted: resource === 'ideas' ? db.deleteIdea(id) : db.deleteMemory(id) });
+    if (route === 'POST /api/demo/exit') {
+      const connectors = await connectorStatus();
+      if (demoProfileId) db.exitDemo(demoProfileId);
+      const response = json({ exited: true, dashboard: dashboard(now, 'local', connectors) });
+      response.headers.set('Set-Cookie', `${sessionCookie}=; Max-Age=0; ${cookieAttributes}`);
+      return response;
     }
-    if (request.method === 'PATCH' && resource !== 'sleep') {
-      const data = await readBody(request);
-      db.assertRevision(revision);
-      return json(
-        resource === 'ideas'
-          ? { idea: db.updateIdea(id, data) }
-          : { memory: db.updateMemory(id, data) },
-      );
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method))
+      return errorResponse(404, 'Route not found.');
+    const reset = route === 'POST /api/privacy/reset';
+    const hasHeaders = checkHeaders(request.headers, binding, reset);
+    const data = method === 'DELETE' ? {} : await readBody(request);
+    db.assertCurrent(binding);
+    if (reset) {
+      confirmReset(data, binding, hasHeaders);
+      return resetProfile(now, binding);
     }
-    return errorResponse(404, 'Route not found.');
+    if (route === 'POST /api/coach/message') return json(await coach.message(data, now, binding));
+    if (route === 'POST /api/lullaby') return playLullaby(data, now, binding);
+    if (route === 'POST /api/research' || route === 'POST /api/bedtime-content')
+      return queryExa(path, data, now, binding);
+    const write = writes[route];
+    return db.commit(binding, () =>
+      write ? write(data, now, profileId) : editResource(method, path, data, profileId),
+    );
   }
 
   return {
@@ -361,9 +452,11 @@ export function createApp(options: AppOptions = {}) {
         response = await handle(request);
       } catch (error) {
         response =
-          error instanceof InputError
-            ? errorResponse(error.status, error.message, error.field)
-            : errorResponse(500, 'Unable to complete the request.');
+          error instanceof ProviderError
+            ? json({ error: { code: error.code, message: error.message } }, error.status)
+            : error instanceof InputError
+              ? errorResponse(error.status, error.message, error.field)
+              : errorResponse(500, 'Unable to complete the request.');
       }
       return request.method === 'HEAD'
         ? new Response(null, { status: response.status, headers: response.headers })

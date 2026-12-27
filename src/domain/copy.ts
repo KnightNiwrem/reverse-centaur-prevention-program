@@ -132,7 +132,7 @@ export function buildIdeaClosureMessage(
 }
 
 export function concerningSleep(message: string) {
-  return /(?:haven['’]?t slept|no sleep|(?:can['’]?t|cannot|unable to) sleep|barely slept|not slept).{0,30}(?:days|nights|weeks|months|again)|every night|night after night|repeated (?:sleep|difficulty|insomnia)|chronic|gasping|stop(?:ped|s)? breathing|choking|(?:insomnia|sleep).{0,30}(?:for weeks|for months|keeps happening)/i.test(
+  return /(?:haven['’]?t slept|no sleep|(?:can['’]?t|cannot|unable to) sleep|barely slept|not slept).{0,30}(?:days|nights|weeks|months|again)|every night|night after night|(?:repeated|recurring|persistent) (?:sleep|difficulty|insomnia)|chronic|gasping|stop(?:ped|s)? breathing|choking|(?:insomnia|sleep).{0,30}(?:for weeks|for months|keeps happening|for .{1,12} nights|again)/i.test(
     message,
   );
 }
@@ -140,7 +140,7 @@ export function concerningSleep(message: string) {
 export function distressSignal(message: string) {
   return (
     concerningSleep(message) ||
-    /insomnia|illness|emergency|distress|panic|grief|pain|depress|sick|terrified|desperate|involuntary|not by choice|couldn['’]?t sleep|can['’]?t sleep|haven['’]?t slept|anxiety|anxious|hospital|bereavement|\bill\b/i.test(
+    /insomnia|illness|emergency|distress|poor sleep|slept (?:badly|poorly)|unable to sleep|cannot sleep|no sleep|barely slept|panic|grief|pain|depress|sick|terrified|desperate|involuntary|not by choice|couldn['’]?t sleep|can['’]?t sleep|haven['’]?t slept|anxiety|anxious|hospital|bereavement|\bill\b/i.test(
       message,
     )
   );

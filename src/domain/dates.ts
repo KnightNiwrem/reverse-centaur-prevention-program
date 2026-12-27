@@ -1,3 +1,5 @@
+import type { CoachMode, UserProfile } from './types';
+
 export function isValidTimeZone(zone: string): boolean {
   if (!zone || /^[+-]/.test(zone)) return false;
   try {
@@ -63,5 +65,34 @@ export function isInWindDownWindow(
   const clockStart = [Math.floor(start / 60), start % 60]
     .map((part) => String(part).padStart(2, '0'))
     .join(':');
-  return isInBedtimeWindow(now, timezone, clockStart, bedtimeEnd);
+  return (
+    isInBedtimeWindow(now, timezone, bedtimeStart, bedtimeEnd) ||
+    isInBedtimeWindow(now, timezone, clockStart, bedtimeStart)
+  );
+}
+
+export function resolveCoachTimeContext(
+  profile: Pick<UserProfile, 'timezone' | 'bedtimeStart' | 'bedtimeEnd' | 'nightModeOverride'>,
+  now: Date,
+  requestedMode: CoachMode = 'auto',
+  nightMode?: boolean,
+) {
+  const { timezone, bedtimeStart, bedtimeEnd, nightModeOverride } = profile;
+  const inWindDownWindow = isInWindDownWindow(now, timezone, bedtimeStart, bedtimeEnd);
+  const autoNight =
+    nightMode ?? (nightModeOverride === 'auto' ? inWindDownWindow : nightModeOverride === 'night');
+  const effectiveMode =
+    requestedMode === 'auto' ? (autoNight ? 'wind_down' : 'morning') : requestedMode;
+  const isNightContext = effectiveMode !== 'morning';
+  return {
+    localDate: localDate(now, timezone),
+    localTime: localTime(now, timezone),
+    inBedtimeWindow: isInBedtimeWindow(now, timezone, bedtimeStart, bedtimeEnd),
+    inWindDownWindow,
+    nightModeOverride,
+    requestedMode,
+    effectiveMode,
+    isNightContext,
+    allowBedtimeClosure: isNightContext,
+  };
 }

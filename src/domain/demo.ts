@@ -1,7 +1,12 @@
 import type { SleepDatabase } from '../db/database';
-import { type Companion, type StablekeeperCoach, userTurn } from '../integrations/coach';
+import { selectMareCameo } from './cameos';
 import type {
   DashboardState,
+  CoachMessageResult,
+  BedtimeContentResult,
+  ExaResearchResult,
+  CoachTurn,
+  ConnectorStatusSummary,
   DemoBeatInfo,
   DemoStepNumber,
   DemoStepResponse,
@@ -62,7 +67,7 @@ function beatInfo(step: DemoStepNumber): DemoBeatInfo {
   };
 }
 
-function seedNights(db: SleepDatabase, step: DemoStepNumber) {
+function seedNights(db: SleepDatabase, profileId: string, step: DemoStepNumber) {
   function night(day: number, causeCategory: SleepCauseCategory) {
     const rested = causeCategory === 'rested';
     const localDate = `2026-12-${day}`;
@@ -76,6 +81,7 @@ function seedNights(db: SleepDatabase, step: DemoStepNumber) {
         aiUsageNote: causeCategory === 'ai_rabbit_hole' ? 'One more prompt at 3 a.m.' : '',
       },
       new Date(`${localDate}T09:00:00Z`),
+      profileId,
     );
   }
   if (step === 6) {
@@ -89,71 +95,204 @@ function seedNights(db: SleepDatabase, step: DemoStepNumber) {
   if (step === 5) for (let day = 26; day <= 29; day++) night(day, 'rested');
 }
 
+export const demoConnectors: ConnectorStatusSummary = {
+  exa: {
+    mode: 'demo_scripted',
+    configured: false,
+    gatewayEndpoint: null,
+    detail: 'Scripted demo cards.',
+  },
+  llm: {
+    mode: 'unavailable',
+    configured: false,
+    model: null,
+    reasoningEffort: null,
+    detail: 'Scripted demo conversation.',
+  },
+  tts: { mode: 'unavailable', configured: false, detail: 'Pre-recorded Speechify demo audio.' },
+  suno: { configured: false, detail: 'Audio is off.' },
+};
+
+function researchCard(insomnia: boolean): ExaResearchResult {
+  const evidenceSummary = insomnia
+    ? 'The NHS suggests a steady wake time and a quiet space for sleep.'
+    : 'The CDC suggests putting electronic devices aside at least half an hour before bed.';
+  const url = insomnia
+    ? 'https://www.nhs.uk/conditions/insomnia/'
+    : 'https://www.cdc.gov/sleep/about/index.html';
+  return {
+    querySanitized: insomnia ? 'insomnia' : topic,
+    sourceMode: 'demo_scripted',
+    cached: false,
+    citations: [
+      {
+        title: insomnia ? 'Insomnia' : 'About Sleep',
+        url,
+        domain: new URL(url).hostname,
+        snippet: evidenceSummary,
+        publishedDate: null,
+        isReputableSource: true,
+      },
+    ],
+    evidenceSummary,
+    uncertaintyNote: 'General guidance cannot explain an individual night.',
+    professionalHelpNote: insomnia
+      ? 'Consider talking to a doctor or sleep specialist if this continues.'
+      : null,
+    fallbackNotice: null,
+    cameo: insomnia
+      ? null
+      : selectMareCameo({
+          trigger: 'research',
+          distressed: false,
+          playfulMode: true,
+          postClosureOrLullaby: false,
+          sequence: 0,
+        }),
+  };
+}
+
+const bedtimeCard: BedtimeContentResult = {
+  kind: 'fact',
+  title: 'A little raft of fur',
+  body: 'In the kelp beds of Monterey Bay, a sea otter can rest on its back with its flippers in the air. From shore it looks almost like a bundle of floating kelp.',
+  sourceMode: 'demo_scripted',
+  cached: false,
+  citation: {
+    title: 'Sea otter',
+    url: 'https://www.montereybayaquarium.org/animals-the-ocean/animals-a-to-z/sea-otter',
+    domain: 'www.montereybayaquarium.org',
+    snippet: 'Sea otters rest on their backs in kelp beds.',
+    publishedDate: null,
+    isReputableSource: true,
+  },
+  rightsNote: 'Original summary based on the Monterey Bay Aquarium sea otter guide.',
+  fallbackNotice: null,
+};
+
 export class DemoController {
   constructor(
     private readonly db: SleepDatabase,
-    private readonly coach: StablekeeperCoach,
-    private readonly exa: Companion,
-    private readonly dashboard: (now: Date) => Promise<DashboardState>,
+    private readonly dashboard: (
+      now: Date,
+      profileId: string,
+      connectors: ConnectorStatusSummary,
+    ) => DashboardState,
   ) {}
 
-  async step(step: DemoStepNumber, now: Date): Promise<DemoStepResponse> {
+  step(profileId: string, step: DemoStepNumber, now: Date): DemoStepResponse {
     const beat = beatInfo(step);
-    this.db.seedDemo(step, beat.title, () => {
-      this.db.updateProfile({
-        ...this.db.getOrCreateProfile(),
-        displayName: 'Pip',
-        nightModeOverride: [2, 3, 4, 8].includes(step) ? 'night' : 'day',
-      });
-      seedNights(this.db, step);
-      if (step === 3) this.db.appendTurn(userTurn(prompt, 'wind_down', 'playful'), ideaTime);
+    const db = this.db;
+    return db.seedDemo(profileId, step, beat.title, () => {
+      db.updateProfile(
+        {
+          ...db.getOrCreateProfile(profileId),
+          displayName: 'Pip',
+          nightModeOverride: [2, 3, 4, 8].includes(step) ? 'night' : 'day',
+        },
+        profileId,
+      );
+      seedNights(db, profileId, step);
+      const researchResult = step === 6 || step === 7 ? researchCard(step === 6) : null;
+      const bedtimeResult = step === 8 ? bedtimeCard : null;
+      const coachResult = this.transcript(profileId, step, researchResult);
+      return {
+        beat,
+        dashboard: this.dashboard(now, profileId, demoConnectors),
+        coachResult,
+        researchResult,
+        bedtimeResult,
+      };
     });
-    const revision = this.db.revision;
-    let coachResult = null;
-    let researchResult = null;
-    let bedtimeResult = null;
-    if (step === 4 || step === 5)
-      coachResult = await this.coach.message(
-        { message: prompt, mode: 'wind_down', clientRequestId: 'demo-idea' },
-        ideaTime,
-        true,
-      );
-    if (step === 6) {
-      coachResult = await this.coach.message(
-        { message: 'Insomnia kept me awake again.', mode: 'morning' },
-        now,
-        false,
-      );
-      researchResult = coachResult.research;
-    }
-    if (step === 7)
-      researchResult = await this.exa.researchSleepObstacle(topic, { forceCameo: true });
-    if (step === 8) {
-      const reading = await this.coach.message(
-        { message: `A quiet fact about ${interest}`, mode: 'bedtime_companion', forceCameo: false },
-        now,
-        true,
-      );
-      this.db.assertRevision(revision);
-      bedtimeResult = reading.bedtimeContent;
-      coachResult = await this.coach.message(
-        { message: 'Can we brainstorm just one more time?', mode: 'wind_down' },
-        now,
-        true,
-      );
-    }
-    this.db.assertRevision(revision);
-    return {
-      beat,
-      dashboard: await this.dashboard(now),
-      coachResult,
-      researchResult,
-      bedtimeResult,
-    };
   }
 
-  async exit(now: Date) {
-    this.db.exitDemo();
-    return { exited: true, dashboard: await this.dashboard(now) };
+  private transcript(
+    profileId: string,
+    step: DemoStepNumber,
+    research: ExaResearchResult | null,
+  ): CoachMessageResult | null {
+    const db = this.db;
+    const insomnia = step === 6;
+    function say(
+      role: CoachTurn['role'],
+      content: string,
+      mode: CoachTurn['mode'],
+      ideaId: string | null = null,
+      offerLullaby = false,
+    ) {
+      return db.appendTurn(
+        {
+          role,
+          content,
+          mode,
+          sourceMode: 'demo_scripted',
+          providerModel: null,
+          tone: insomnia ? 'compassionate' : 'playful',
+          distressLevel: insomnia ? 'elevated_support' : 'none',
+          capturedIdeaId: ideaId,
+          offerLullaby,
+          recommendProfessionalSupport: insomnia && role === 'assistant',
+          cameo: null,
+        },
+        ideaTime,
+        profileId,
+      );
+    }
+    let capturedIdea = null;
+    let turn: CoachTurn;
+    let suggestedAction: CoachMessageResult['suggestedAction'] = 'none';
+    if (step === 3 || step === 4 || step === 5) {
+      say('user', prompt, 'wind_down');
+      if (step === 3) return null;
+      capturedIdea = db.createIdea(
+        {
+          title: 'AI-powered game about sleep',
+          essence: prompt,
+          morningNextStep: 'Sketch how one good night changes the player’s avatar.',
+          capturedLocalTime: '02:14',
+          clientRequestId: 'demo-idea',
+        },
+        profileId,
+      );
+      turn = say(
+        'assistant',
+        'Saved in your Morning Inbox. No brainstorming tonight. Even the subagents are in slippers.',
+        'wind_down',
+        capturedIdea.id,
+      );
+      suggestedAction = 'park_idea';
+    } else if (insomnia) {
+      say('user', 'Insomnia kept me awake again.', 'morning');
+      turn = say(
+        'assistant',
+        'That sounds exhausting. You did nothing wrong. A doctor or sleep specialist can help with recurring sleep problems.',
+        'morning',
+      );
+    } else if (step === 8) {
+      say('user', `A quiet fact about ${interest}`, 'bedtime_companion');
+      say('assistant', 'Here’s one last quiet fact from the kelp beds.', 'bedtime_companion');
+      say('user', 'Can we brainstorm just one more time?', 'wind_down');
+      turn = say(
+        'assistant',
+        'Ordinary wind-down protocols have failed. Authorize Operation Lullaby?',
+        'wind_down',
+        null,
+        true,
+      );
+      suggestedAction = 'operation_lullaby';
+    } else return null;
+    return {
+      turn,
+      capturedIdea,
+      research,
+      bedtimeContent: null,
+      suggestedAction,
+      history: db.coachHistory(profileId),
+      profileId,
+      profileRevision: db.revision(profileId),
+      fallbackNotice: null,
+      safetyNotice: null,
+      providerError: null,
+    };
   }
 }

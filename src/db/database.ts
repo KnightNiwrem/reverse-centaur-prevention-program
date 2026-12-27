@@ -166,7 +166,13 @@ CREATE TABLE IF NOT EXISTS exa_cache(
  query TEXT PRIMARY KEY, citations TEXT NOT NULL, expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-INSERT OR IGNORE INTO app_meta VALUES ('active_profile_id','local'), ('profile_revision','0');
+CREATE TABLE IF NOT EXISTS profile_revisions(
+ profile_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS demo_sessions(
+ profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+ step INTEGER NOT NULL, label TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 `;
 
 const defaults: ProfileUpdateInput = {
@@ -196,6 +202,16 @@ function checkPatch(data: Record<string, unknown>, allowed: string[]) {
     throw new InputError('Provide editable fields.');
 }
 
+export interface ProfileBinding {
+  profileId: string;
+  profileRevision: number;
+  demoProfileId?: string;
+}
+
+export function profileChanged(): never {
+  throw new InputError('The active profile changed. Refresh the page to continue.', 409);
+}
+
 export class SleepDatabase {
   private readonly sql: Database;
   constructor(
@@ -213,6 +229,24 @@ export class SleepDatabase {
         this.sql.exec('ALTER TABLE captured_ideas ADD COLUMN client_request_id TEXT');
       this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idea_request
         ON captured_ideas(profile_id,client_request_id) WHERE client_request_id IS NOT NULL`);
+      const turns = this.sql.query<{ name: string }, []>('PRAGMA table_info(coach_turns)').all();
+      if (!turns.some((column) => column.name === 'provider_model'))
+        this.sql.exec('ALTER TABLE coach_turns ADD COLUMN provider_model TEXT');
+      if (!turns.some((column) => column.name === 'distress_level'))
+        this.sql.exec(
+          "ALTER TABLE coach_turns ADD COLUMN distress_level TEXT NOT NULL DEFAULT 'none'",
+        );
+      // Preserve the private profile and retire the former shared demo on upgrade.
+      this.sql.exec(`
+        INSERT OR IGNORE INTO profile_revisions VALUES
+          ('local', COALESCE((SELECT CAST(value AS INTEGER) FROM app_meta WHERE key='profile_revision'),0));
+        DELETE FROM app_meta WHERE key IN
+          ('active_profile_id','profile_revision','demo_active','demo_scenario_label','demo_step','demo_closed_at');
+        DELETE FROM profiles WHERE id='demo';
+        DELETE FROM exa_cache WHERE query LIKE 'demo:%' AND NOT EXISTS (
+          SELECT 1 FROM demo_sessions WHERE query GLOB profile_id || ':*');
+        UPDATE coach_turns SET source_mode='user_input' WHERE role='user' AND source_mode='fallback_offline';
+      `);
     });
   }
 
@@ -230,22 +264,52 @@ export class SleepDatabase {
       .get(key)?.value;
   }
 
-  private get profileId() {
-    return this.meta('active_profile_id') === 'demo' ? 'demo' : 'local';
+  revision(profileId = 'local') {
+    return (
+      this.sql
+        .query<{ revision: number }, [string]>(
+          'SELECT revision FROM profile_revisions WHERE profile_id=?',
+        )
+        .get(profileId)?.revision ?? 0
+    );
   }
 
-  // A reset or a new demo beat invalidates even an in-flight request for the same profile.
-  get revision() {
-    return this.meta('profile_revision');
+  bindProfile(demoProfileId?: string): ProfileBinding {
+    const profileId =
+      demoProfileId && this.demoState(demoProfileId).demoActive ? demoProfileId : 'local';
+    return { profileId, profileRevision: this.revision(profileId), demoProfileId };
   }
 
-  assertRevision(revision: string | undefined) {
-    if (this.revision !== revision)
-      throw new InputError('The active profile changed. Please reload.', 409);
+  assertCurrent(binding: ProfileBinding) {
+    const current = this.bindProfile(binding.demoProfileId);
+    if (
+      binding.profileId !== current.profileId ||
+      binding.profileRevision !== current.profileRevision
+    )
+      profileChanged();
   }
 
-  private profile(now: Date): UserProfile {
-    const id = this.profileId;
+  // Keep revision checks and their synchronous reads or writes inside one SQLite transaction.
+  snapshot<T>(binding: ProfileBinding, read: () => T) {
+    return this.atomic(() => {
+      this.assertCurrent(binding);
+      return read();
+    });
+  }
+
+  commit<T>(binding: ProfileBinding, write: () => T) {
+    return this.snapshot(binding, () => {
+      const result = write();
+      if (binding.profileId !== 'local')
+        this.sql.run('UPDATE demo_sessions SET updated_at=? WHERE profile_id=?', [
+          this.clock().toISOString(),
+          binding.profileId,
+        ]);
+      return result;
+    });
+  }
+
+  private profile(now: Date, id: string): UserProfile {
     const row = this.sql
       .query<
         { settings: string; onboarded: number; createdAt: string; updatedAt: string },
@@ -279,27 +343,27 @@ export class SleepDatabase {
     };
   }
 
-  getOrCreateProfile() {
-    return this.atomic(() => this.profile(this.clock()));
+  getOrCreateProfile(profileId = 'local') {
+    return this.atomic(() => this.profile(this.clock(), profileId));
   }
 
-  updateProfile(input: unknown) {
+  updateProfile(input: unknown, profileId = 'local') {
     const settings = parseProfile(input);
     return this.atomic(() => {
       const now = this.clock();
-      const profile = this.profile(now);
+      const profile = this.profile(now, profileId);
       this.sql.run('UPDATE profiles SET settings=?,onboarded=1,updated_at=? WHERE id=?', [
         JSON.stringify(settings),
         now.toISOString(),
         profile.id,
       ]);
-      return this.profile(now);
+      return this.profile(now, profileId);
     });
   }
 
   // Persist only the inputs. Replay in the writer's transaction and on read so derived
   // scores and the avatar can never get out of sync with the saved history.
-  getSleepHistory() {
+  getSleepHistory(profileId = 'local') {
     const rows = this.sql
       .query<Omit<SleepEntry, 'isSimulated'> & { isSimulated: number }, [string]>(`
       SELECT id,profile_id AS profileId,local_date AS localDate,timezone_snapshot AS timezoneSnapshot,
@@ -307,16 +371,16 @@ export class SleepDatabase {
       cause_category AS causeCategory,ai_usage_note AS aiUsageNote,interruption_note AS interruptionNote,
       helpful_note AS helpfulNote,is_simulated AS isSimulated,created_at AS createdAt,updated_at AS updatedAt
       FROM sleep_reports WHERE profile_id=?`)
-      .all(this.profileId);
+      .all(profileId);
     const { reports, avatar } = replaySleepHistory(
       rows.map((row) => ({ ...row, isSimulated: Boolean(row.isSimulated) })),
     );
     return { reports: reports.reverse(), avatar };
   }
 
-  upsertSleepReport(input: unknown, now = this.clock()) {
+  upsertSleepReport(input: unknown, now = this.clock(), profileId = 'local') {
     return this.atomic(() => {
-      const profile = this.profile(now);
+      const profile = this.profile(now, profileId);
       const today = localDate(now, profile.timezone);
       const date = inputObject(input).localDate ?? today;
       const previous =
@@ -356,41 +420,41 @@ export class SleepDatabase {
           entry.aiUsageNote,
           entry.interruptionNote,
           entry.helpfulNote,
-          Number(profile.id === 'demo'),
+          Number(profile.id.startsWith('demo:')),
           stamp,
           stamp,
         ],
       );
-      const { reports, avatar } = this.getSleepHistory();
+      const { reports, avatar } = this.getSleepHistory(profileId);
       const report = reports.find((row) => row.localDate === entry.localDate);
       if (!report) throw new Error('Saved sleep report missing during replay');
       return { report, avatar, unchanged: changes === 0 };
     });
   }
 
-  deleteSleepReport(date: string) {
+  deleteSleepReport(date: string, profileId = 'local') {
     // A move across the date line must not prevent deletion of an existing report.
     if (!isValidLocalDate(date, '9999-12-31')) invalid('localDate');
     return this.atomic(() => {
       const result = this.sql.run('DELETE FROM sleep_reports WHERE profile_id=? AND local_date=?', [
-        this.profileId,
+        profileId,
         date,
       ]);
-      return { deleted: result.changes > 0, ...this.getSleepHistory() };
+      return { deleted: result.changes > 0, ...this.getSleepHistory(profileId) };
     });
   }
 
-  listIdeas(): CapturedIdea[] {
+  listIdeas(profileId = 'local'): CapturedIdea[] {
     return this.sql
       .query<Omit<CapturedIdea, 'isSimulated'> & { isSimulated: number }, [string]>(`
       SELECT id,profile_id AS profileId,title,essence,morning_next_step AS morningNextStep,status,
       captured_local_time AS capturedLocalTime,is_simulated AS isSimulated,created_at AS createdAt,updated_at AS updatedAt
       FROM captured_ideas WHERE profile_id=? ORDER BY created_at DESC,rowid DESC`)
-      .all(this.profileId)
+      .all(profileId)
       .map((row) => ({ ...row, isSimulated: Boolean(row.isSimulated) }));
   }
 
-  createIdea(input: unknown) {
+  createIdea(input: unknown, profileId = 'local') {
     const data = inputObject(input);
     const requestId =
       data.clientRequestId === undefined
@@ -398,7 +462,7 @@ export class SleepDatabase {
         : readText(data.clientRequestId, 'clientRequestId', 128);
     return this.atomic(() => {
       const now = this.clock();
-      const profile = this.profile(now);
+      const profile = this.profile(now, profileId);
       if (requestId) {
         const existing = this.sql
           .query<{ id: string }, [string, string]>(
@@ -406,7 +470,7 @@ export class SleepDatabase {
           )
           .get(profile.id, requestId);
         if (existing) {
-          const saved = this.listIdeas().find((idea) => idea.id === existing.id);
+          const saved = this.listIdeas(profileId).find((idea) => idea.id === existing.id);
           if (!saved) throw new Error('Missing saved idea');
           return saved;
         }
@@ -420,7 +484,7 @@ export class SleepDatabase {
         morningNextStep: readText(data.morningNextStep, 'morningNextStep'),
         status: 'inbox',
         capturedLocalTime: captureTime(data, now, profile),
-        isSimulated: profile.id === 'demo',
+        isSimulated: profile.id.startsWith('demo:'),
         createdAt: stamp,
         updatedAt: stamp,
       };
@@ -445,11 +509,11 @@ export class SleepDatabase {
     });
   }
 
-  updateIdea(id: string, input: unknown) {
+  updateIdea(id: string, input: unknown, profileId = 'local') {
     const data = inputObject(input);
     checkPatch(data, ['title', 'essence', 'morningNextStep', 'status']);
     return this.atomic(() => {
-      const idea = this.listIdeas().find((item) => item.id === id);
+      const idea = this.listIdeas(profileId).find((item) => item.id === id);
       if (!idea) throw new InputError('Idea not found.', 404);
       if ('title' in data) idea.title = readText(data.title, 'title', 200);
       if ('essence' in data) idea.essence = readText(data.essence, 'essence');
@@ -466,31 +530,31 @@ export class SleepDatabase {
     });
   }
 
-  deleteIdea(id: string) {
+  deleteIdea(id: string, profileId = 'local') {
     return (
-      this.sql.run('DELETE FROM captured_ideas WHERE profile_id=? AND id=?', [this.profileId, id])
+      this.sql.run('DELETE FROM captured_ideas WHERE profile_id=? AND id=?', [profileId, id])
         .changes > 0
     );
   }
 
-  listMemories() {
+  listMemories(profileId = 'local') {
     return this.sql
       .query<
         AgentMemory,
         [string]
       >(`SELECT id,profile_id AS profileId,category,content,created_at AS createdAt,updated_at AS updatedAt
       FROM agent_memories WHERE profile_id=? ORDER BY created_at DESC,rowid DESC`)
-      .all(this.profileId);
+      .all(profileId);
   }
 
-  createMemory(input: unknown) {
+  createMemory(input: unknown, profileId = 'local') {
     const data = inputObject(input);
     return this.atomic(() => {
       const now = this.clock();
       const stamp = now.toISOString();
       const memory: AgentMemory = {
         id: crypto.randomUUID(),
-        profileId: this.profile(now).id,
+        profileId: this.profile(now, profileId).id,
         category: choice(data.category, 'category', ['preference', 'obstacle', 'helpful_habit']),
         content: readText(data.content, 'content'),
         createdAt: stamp,
@@ -504,11 +568,11 @@ export class SleepDatabase {
     });
   }
 
-  updateMemory(id: string, input: unknown) {
+  updateMemory(id: string, input: unknown, profileId = 'local') {
     const data = inputObject(input);
     checkPatch(data, ['category', 'content']);
     return this.atomic(() => {
-      const memory = this.listMemories().find((item) => item.id === id);
+      const memory = this.listMemories(profileId).find((item) => item.id === id);
       if (!memory) throw new InputError('Memory not found.', 404);
       if ('category' in data)
         memory.category = choice(data.category, 'category', [
@@ -528,38 +592,54 @@ export class SleepDatabase {
     });
   }
 
-  deleteMemory(id: string) {
+  deleteMemory(id: string, profileId = 'local') {
     return (
-      this.sql.run('DELETE FROM agent_memories WHERE profile_id=? AND id=?', [this.profileId, id])
+      this.sql.run('DELETE FROM agent_memories WHERE profile_id=? AND id=?', [profileId, id])
         .changes > 0
     );
   }
 
-  getCachedExa(query: string): ExaCitation[] | null {
+  getCachedExa(query: string, profileId = 'local'): ExaCitation[] | null {
     const row = this.sql
       .query<{ citations: string }, [string, number]>(
         'SELECT citations FROM exa_cache WHERE query=? AND expires_at>?',
       )
-      .get(`${this.profileId}:${query}`, this.clock().getTime());
+      .get(`${profileId}:${query}`, this.clock().getTime());
     return row ? JSON.parse(row.citations) : null;
   }
 
-  setCachedExa(query: string, citations: ExaCitation[], ttlMs: number) {
+  setCachedExa(query: string, citations: ExaCitation[], ttlMs: number, profileId = 'local') {
     this.atomic(() => {
       const now = this.clock().getTime();
-      this.sql.run('DELETE FROM exa_cache WHERE query LIKE ? AND expires_at<=?', [
-        `${this.profileId}:%`,
+      this.sql.run('DELETE FROM exa_cache WHERE query GLOB ? AND expires_at<=?', [
+        `${profileId}:*`,
         now,
       ]);
       this.sql.run('INSERT OR REPLACE INTO exa_cache VALUES(?,?,?)', [
-        `${this.profileId}:${query}`,
+        `${profileId}:${query}`,
         JSON.stringify(citations),
         now + ttlMs,
       ]);
     });
   }
 
-  coachHistory(): CoachTurn[] {
+  // Tool results belong to the same transaction as the turn that requested them.
+  stageExaCache(profileId = 'local') {
+    const pending = new Map<string, { citations: ExaCitation[]; ttlMs: number }>();
+    return {
+      getCachedExa: (key: string) =>
+        pending.get(key)?.citations ?? this.getCachedExa(key, profileId),
+      setCachedExa: (key: string, citations: ExaCitation[], ttlMs: number) => {
+        pending.set(key, { citations, ttlMs });
+      },
+      flush: () => {
+        for (const [key, { citations, ttlMs }] of pending)
+          this.setCachedExa(key, citations, ttlMs, profileId);
+      },
+    };
+  }
+
+  coachHistory(profileId = 'local'): CoachTurn[] {
     type StoredTurn = Omit<CoachTurn, 'cameo' | 'offerLullaby' | 'recommendProfessionalSupport'> & {
       cameoJson: string | null;
       offerLullaby: number;
@@ -567,12 +647,12 @@ export class SleepDatabase {
     };
     return this.sql
       .query<StoredTurn, [string]>(`
-      SELECT id,profile_id AS profileId,role,content,mode,source_mode AS sourceMode,tone,
+      SELECT id,profile_id AS profileId,role,content,mode,source_mode AS sourceMode,tone,provider_model AS providerModel,distress_level AS distressLevel,
         captured_idea_id AS capturedIdeaId,offer_lullaby AS offerLullaby,
         recommend_professional_support AS recommendProfessionalSupport,cameo_json AS cameoJson,
         created_at AS createdAt
       FROM coach_turns WHERE profile_id=? ORDER BY created_at DESC,rowid DESC LIMIT 12`)
-      .all(this.profileId)
+      .all(profileId)
       .reverse()
       .map(({ cameoJson, ...row }) => ({
         ...row,
@@ -585,93 +665,115 @@ export class SleepDatabase {
   appendTurn(
     input: Omit<CoachTurn, 'id' | 'profileId' | 'createdAt'>,
     now = this.clock(),
+    profileId = 'local',
   ): CoachTurn {
     const turn = {
       ...input,
       id: crypto.randomUUID(),
-      profileId: this.getOrCreateProfile().id,
+      profileId: this.getOrCreateProfile(profileId).id,
       createdAt: now.toISOString(),
     };
-    this.sql.run('INSERT INTO coach_turns VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
-      turn.id,
-      turn.profileId,
-      turn.role,
-      turn.content,
-      turn.mode,
-      turn.sourceMode,
-      turn.tone,
-      turn.capturedIdeaId,
-      Number(turn.offerLullaby),
-      Number(turn.recommendProfessionalSupport),
-      turn.cameo ? JSON.stringify(turn.cameo) : null,
-      turn.createdAt,
-    ]);
+    this.sql.run(
+      `INSERT INTO coach_turns(id,profile_id,role,content,mode,source_mode,tone,captured_idea_id,
+      offer_lullaby,recommend_professional_support,cameo_json,created_at,provider_model,distress_level)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        turn.id,
+        turn.profileId,
+        turn.role,
+        turn.content,
+        turn.mode,
+        turn.sourceMode,
+        turn.tone,
+        turn.capturedIdeaId,
+        Number(turn.offerLullaby),
+        Number(turn.recommendProfessionalSupport),
+        turn.cameo ? JSON.stringify(turn.cameo) : null,
+        turn.createdAt,
+        turn.providerModel,
+        turn.distressLevel,
+      ],
+    );
     return turn;
   }
 
-  saveCoachExchange<T>(revision: string | undefined, save: () => T) {
-    return this.atomic(() => {
-      this.assertRevision(revision);
-      return save();
-    });
-  }
-
-  markClosure() {
+  markClosure(profileId = 'local') {
     this.sql.run('INSERT OR REPLACE INTO app_meta VALUES (?,?)', [
-      `${this.profileId}_closed_at`,
+      `${profileId}_closed_at`,
       this.clock().toISOString(),
     ]);
   }
 
-  recentlyClosed() {
-    const stamp = this.meta(`${this.profileId}_closed_at`);
+  recentlyClosed(profileId = 'local') {
+    const stamp = this.meta(`${profileId}_closed_at`);
     return !!stamp && this.clock().getTime() - Date.parse(stamp) < 60 * 60 * 1000;
   }
 
-  demoState() {
-    const demoActive = this.profileId === 'demo';
-    const demoStep = demoActive ? parseDemoStep(Number(this.meta('demo_step'))) : null;
+  demoState(profileId = 'local') {
+    const session = this.sql
+      .query<{ step: number; label: string }, [string]>(
+        'SELECT step,label FROM demo_sessions WHERE profile_id=?',
+      )
+      .get(profileId);
     return {
-      demoActive,
-      demoScenarioLabel: demoActive ? (this.meta('demo_scenario_label') ?? null) : null,
-      demoStep,
+      demoActive: !!session,
+      demoScenarioLabel: session?.label ?? null,
+      demoStep: session?.step ? parseDemoStep(session.step) : null,
     };
   }
 
-  private clearDemo() {
-    this.sql.exec(`
-      DELETE FROM profiles WHERE id='demo';
-      DELETE FROM exa_cache WHERE query LIKE 'demo:%';
-      DELETE FROM app_meta WHERE key IN ('demo_active','demo_scenario_label','demo_step','demo_closed_at');
-      UPDATE app_meta SET value='local' WHERE key='active_profile_id';
-      UPDATE app_meta SET value=value+1 WHERE key='profile_revision';
-    `);
+  private clearProfile(profileId: string) {
+    this.sql.run('DELETE FROM profiles WHERE id=?', [profileId]);
+    this.sql.run('DELETE FROM exa_cache WHERE query GLOB ?', [`${profileId}:*`]);
+    this.sql.run('DELETE FROM app_meta WHERE key=?', [`${profileId}_closed_at`]);
+    // Keep the revision after deletion so reusing a cookie cannot revive stale writes.
+    this.sql.run(
+      `INSERT INTO profile_revisions VALUES(?,1)
+      ON CONFLICT(profile_id) DO UPDATE SET revision=revision+1`,
+      [profileId],
+    );
   }
 
-  seedDemo(step: DemoStepNumber, label: string, seed: () => void) {
-    this.atomic(() => {
-      this.clearDemo();
-      this.sql.run("UPDATE app_meta SET value='demo' WHERE key='active_profile_id'");
-      this.sql.run("INSERT INTO app_meta VALUES ('demo_scenario_label',?),('demo_step',?)", [
-        label,
-        String(step),
-      ]);
-      seed();
+  private startDemo(profileId: string, step: DemoStepNumber | 0, label: string) {
+    this.profile(this.clock(), profileId);
+    this.sql.run('INSERT INTO demo_sessions VALUES(?,?,?,?)', [
+      profileId,
+      step,
+      label,
+      this.clock().toISOString(),
+    ]);
+  }
+
+  seedDemo<T>(profileId: string, step: DemoStepNumber, label: string, seed: () => T) {
+    if (!/^demo:[0-9a-f-]{16,64}$/i.test(profileId)) invalid('profileId');
+    return this.atomic(() => {
+      const cutoff = new Date(this.clock().getTime() - 24 * 60 * 60 * 1000).toISOString();
+      const expired = this.sql
+        .query<{ id: string }, [string, string]>(
+          'SELECT profile_id AS id FROM demo_sessions WHERE updated_at<? AND profile_id<>?',
+        )
+        .all(cutoff, profileId);
+      for (const { id } of expired) this.clearProfile(id);
+      this.clearProfile(profileId);
+      this.startDemo(profileId, step, label);
+      return seed();
     });
   }
 
-  exitDemo() {
-    this.atomic(() => this.clearDemo());
+  exitDemo(profileId: string) {
+    if (!/^demo:[0-9a-f-]{16,64}$/i.test(profileId)) invalid('profileId');
+    this.atomic(() => {
+      if (this.demoState(profileId).demoActive) this.clearProfile(profileId);
+    });
   }
 
-  resetAllData() {
+  resetAllData(profileId = 'local') {
     return this.atomic(() => {
-      if (this.profileId === 'local')
-        this.sql.exec(
-          "DELETE FROM profiles WHERE id='local'; DELETE FROM exa_cache; DELETE FROM app_meta WHERE key='local_closed_at';",
-        );
-      this.clearDemo();
-      return { profile: this.profile(this.clock()), ...this.getSleepHistory() };
+      const demo = this.demoState(profileId);
+      if (profileId !== 'local' && !demo.demoActive) profileChanged();
+      this.clearProfile(profileId);
+      if (demo.demoActive) this.startDemo(profileId, 0, 'Empty demo session');
+      return { profile: this.profile(this.clock(), profileId), ...this.getSleepHistory(profileId) };
     });
   }
 }

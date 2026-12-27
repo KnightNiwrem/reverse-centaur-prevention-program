@@ -25,6 +25,7 @@ export class InputError extends Error {
     message: string,
     readonly status = 422,
     readonly field?: string,
+    readonly code?: string,
   ) {
     super(message);
   }

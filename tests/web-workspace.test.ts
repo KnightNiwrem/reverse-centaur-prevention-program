@@ -477,3 +477,112 @@ describe('demo tour', () => {
     expect(findByClass(workspace.one('chat'), 'chat-turn')).toHaveLength(1);
   });
 });
+
+describe('M5 delivery and safety regressions', () => {
+  test('a late demo preference save never overwrites the personal profile after exit', async () => {
+    const workspace = await start({
+      profile: {
+        displayName: 'Sam',
+        timezone: 'Asia/Tokyo',
+        goalMinutes: 420,
+      },
+    });
+    await press(workspace.one('top-bar'), 'Demo tour');
+
+    let releasePut: (() => void) | null = null;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'PUT' && url.includes('/api/profile') && !releasePut) {
+        const response = await realFetch(input, init);
+        await new Promise<void>((resolve) => {
+          releasePut = resolve;
+        });
+        return response;
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      pick(workspace.one('top-bar'), 'theme', 'night');
+      await workspace.idle();
+
+      await press(workspace.one('demo-bar'), 'Exit demo');
+      if (releasePut) {
+        (releasePut as () => void)();
+      }
+      await workspace.idle();
+
+      pick(workspace.one('top-bar'), 'theme', 'auto');
+      await workspace.idle();
+
+      const saved = workspace.app.db.getOrCreateProfile('local');
+      expect(saved.displayName).toBe('Sam');
+      expect(saved.timezone).toBe('Asia/Tokyo');
+      expect(saved.goalMinutes).toBe(420);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test('acute crisis dismisses a covering phone space, hides mascot/demo/offline hint, and crisis 409 avoids stale banner', async () => {
+    const workspace = await start({
+      width: 390,
+      openaiClient: fakeOpenAi('unconfigured'),
+    });
+
+    // Open Sleep History on phone (covers chat).
+    workspace.one('sidebar-toggle').click();
+    await press(workspace.one('stable-sidebar'), 'Sleep History');
+    expect(workspace.one('space-pane').hidden).toBe(false);
+
+    // Return to chat and trigger acute crisis with offline fallback.
+    await press(workspace.one('space-header'), '← Back to chat');
+    type(
+      inputs(workspace.one('composer-form'))[0],
+      'I feel unsafe and might hurt myself right now.',
+    );
+    await submit(workspace.one('chat-dock'));
+
+    expect(workspace.one('safety-notice').textContent).toContain('emergency services');
+    expect(workspace.one('avatar-pill').hidden).toBe(true);
+    expect(workspace.one('demo-launch').hidden).toBe(true);
+    expect(workspace.one('offline-hint').hidden).toBe(true);
+
+    // Server-side 409 during crisis returns crisis_active, not profile_changed.
+    const lullabyRes = await workspace.app.fetch(
+      new Request('http://local/api/lullaby', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-RCPP-Profile-Id': 'local',
+          'X-RCPP-Profile-Revision': '0',
+        },
+        body: JSON.stringify({ includeAudio: false }),
+      }),
+    );
+    expect(lullabyRes.status).toBe(409);
+    const body = (await lullabyRes.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('crisis_active');
+    expect(workspace.one('stale-banner').hidden).toBe(true);
+  });
+
+  test('refreshing after an external deletion detaches an orphaned check-in receipt', async () => {
+    const workspace = await start();
+    await press(workspace.one('composer-chips'), 'Log last night');
+    const widget = workspace.one('widget');
+    type(textInput(widget, '24'), '8');
+    type(textInput(widget, '59'), '0');
+    pick(widget, 'quality', '5');
+    pick(widget, 'cause', 'rested');
+    await submit(widget);
+    expect(findByClass(workspace.one('chat'), 'check-in-receipt')).toHaveLength(1);
+
+    // Delete from DB externally and trigger a visibility refresh.
+    const savedDate = workspace.app.db.getSleepHistory('local').reports[0].localDate;
+    workspace.app.db.deleteSleepReport(savedDate, 'local');
+    workspace.root.dispatch('visibilitychange');
+    await workspace.idle();
+    expect(findByClass(workspace.one('chat'), 'check-in-receipt')).toHaveLength(0);
+  });
+});

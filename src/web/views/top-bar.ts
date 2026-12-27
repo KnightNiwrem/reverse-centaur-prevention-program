@@ -113,6 +113,8 @@ export function createTopBar(actions: TopBarActions): TopBar {
     sidebarToggle,
     render(model) {
       renderAvatar(model);
+      pill.hidden = model.acuteCrisis;
+      demo.hidden = model.acuteCrisis;
       hairline.element.hidden = model.acuteCrisis;
       sidebarToggle.setAttribute('aria-expanded', String(model.sidebarExpanded));
       for (const { input } of themeInputs) {

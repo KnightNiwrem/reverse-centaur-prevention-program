@@ -68,7 +68,16 @@ export function createIdeaForm({ onParked, secondaryAction }: IdeaFormDependenci
         ({ idea } = await api.updateIdea(idea.id, note));
       }
       requestIds.rotate();
-      element.reset();
+      // Only clear fields the user has not edited while the request was in flight.
+      if (title.value.trim() === note.title) {
+        title.value = '';
+      }
+      if (essence.value.trim() === note.essence) {
+        essence.value = '';
+      }
+      if (nextStep.value.trim() === note.morningNextStep) {
+        nextStep.value = '';
+      }
       await onParked(idea, response.closureMessage);
     });
   });

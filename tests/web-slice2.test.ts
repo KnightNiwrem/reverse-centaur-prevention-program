@@ -791,7 +791,7 @@ describe('composer', () => {
     const placeholder = () => findAll(view.element, 'input')[0].getAttribute('placeholder');
     view.render(model());
     expect(labels()).toEqual(['Log last night', 'Park an idea', 'Sleep research']);
-    expect(placeholder()).toBe('Ask the stablekeeper, or tell me how you slept…');
+    expect(placeholder()).toBe('Ask or log last night…');
     const menuLullaby = () =>
       findByClass(view.element, 'tools-menu-panel')[0].children.find(
         (item) => item.textContent === 'Operation Lullaby',
@@ -1035,7 +1035,7 @@ describe('demo showcase bar', () => {
     });
     const bar = createDemoBar({
       async onStep({ dashboard }) {
-        current = model({ dashboard });
+        current = model({ dashboard, nightMode: dashboard.demoStep === 8 });
         bar.render(current);
       },
       async onExit(dashboard) {

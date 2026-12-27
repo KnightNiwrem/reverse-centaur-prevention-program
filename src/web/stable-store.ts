@@ -68,6 +68,7 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
   /** Set once an idea is parked, the coach says goodnight or a lullaby starts after dark. */
   let closedTonight = false;
   let latestRefresh = 0;
+  let sessionGeneration = 0;
   let preferenceSaves = Promise.resolve();
 
   /** Keeps writes bound to what is on screen, whatever was fetched and then set aside. */
@@ -111,6 +112,7 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
   }
 
   function forgetSession(): void {
+    sessionGeneration += 1;
     chosenPreferences = null;
     updatedEarlierDate = null;
     closedTonight = false;
@@ -227,16 +229,23 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
         return;
       }
       const profileId = dashboard.profile.id;
+      const profileRevision = dashboard.profileRevision;
+      const generation = sessionGeneration;
+      const isSameSession = () =>
+        generation === sessionGeneration &&
+        dashboard.profile.id === profileId &&
+        dashboard.profileRevision === profileRevision;
       preferenceSaves = preferenceSaves.then(async () => {
-        // The demo may have been entered or left since this choice was made.
-        if (!isOnScreen(profileId)) {
+        // The demo may have been entered, left, or reset since this choice was made.
+        if (!isSameSession()) {
           return;
         }
         try {
           const sent = preferences();
           const { profile } = await api.saveProfile(profileInput(dashboard.profile, sent));
-          // A refresh requested before this save would bring back the old choice.
-          latestRefresh += 1;
+          if (!isSameSession()) {
+            return;
+          }
           dashboard = { ...dashboard, profile };
           const latest = preferences();
           if (
@@ -249,6 +258,9 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
         } catch (error) {
           if (!(error instanceof ApiError)) {
             throw error;
+          }
+          if (!isSameSession()) {
+            return;
           }
           chosenPreferences = null;
           events.changed();

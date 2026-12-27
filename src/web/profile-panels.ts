@@ -123,12 +123,15 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     revealAndFocus(card, 'nearest');
   }
 
+  const attachedCheckInDates = new Set<string>();
+
   async function onCheckInSaved(response: SleepCheckInResponse): Promise<void> {
     if (!store.recordCheckIn(response)) {
       return;
     }
     const { localDate } = response.report;
     const receipt = createCheckInReceipt(response, (options) => editNight(localDate, options));
+    attachedCheckInDates.add(localDate);
     chat.attach(`check-in:${localDate}`, receipt);
     // Shown at once, so the saved night stays even if the refresh fails.
     replaceWidget(checkIn, receipt.element);
@@ -288,6 +291,7 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     editNight: (report) => editNight(report.localDate),
     async onDeleted(localDate) {
       store.forgetEarlierNightNotice();
+      attachedCheckInDates.delete(localDate);
       chat.detach(`check-in:${localDate}`);
       await store.refresh();
     },
@@ -301,7 +305,20 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     onReset: dependencies.onReset,
   });
 
+  const reconcileReceipts: View = {
+    element: chat.element,
+    render(next) {
+      for (const localDate of attachedCheckInDates) {
+        if (!next.reports.some((report) => report.localDate === localDate)) {
+          attachedCheckInDates.delete(localDate);
+          chat.detach(`check-in:${localDate}`);
+        }
+      }
+    },
+  };
+
   const views: View[] = [
+    reconcileReceipts,
     ...Object.values(widgets),
     chat,
     composer,

@@ -62,6 +62,14 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
         lullaby.close();
         return;
       }
+      // Dismiss any blocking surfaces so urgent guidance is immediately visible and reachable.
+      if (panels.privacy.element.open) {
+        panels.privacy.element.close();
+      }
+      if (avatarSheet.element.open) {
+        avatarSheet.element.close();
+      }
+      shell.ensureChatVisible();
       // Drafts stay with their editors; nothing reopens by itself afterwards.
       panels.closeWidget();
     }

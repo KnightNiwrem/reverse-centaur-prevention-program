@@ -150,7 +150,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
   function beatOffers(beat: DemoBeatInfo, step: DemoStepNumber): HTMLElement[] {
     const elements: HTMLElement[] = [];
     const acuteCrisis = isAcuteCrisis(model?.dashboard.coachHistory ?? []);
-    if (beat.triggerLullabyOffer && !acuteCrisis) {
+    if (beat.triggerLullabyOffer && !acuteCrisis && model?.nightMode) {
       elements.push(
         button('Authorize Operation Lullaby', () => dependencies.openLullaby(), {
           class: 'button button-primary',
@@ -158,6 +158,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
       );
     }
     if (
+      !acuteCrisis &&
       latest?.beat.step === step &&
       (latest.coachResult || latest.researchResult || latest.bedtimeResult)
     ) {
@@ -176,21 +177,28 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     const active = model?.dashboard.demoActive ?? false;
     const step = active ? (model?.dashboard.demoStep ?? null) : null;
     const beat = latest && latest.beat.step === step ? latest.beat : null;
+    const acuteCrisis = isAcuteCrisis(model?.dashboard.coachHistory ?? []);
     element.hidden = !active && element.getAttribute('aria-busy') === null && !failed;
     heading.textContent = step
-      ? [`Step ${step} / ${DEMO_STEPS.length}`, beat?.title].filter(Boolean).join(' · ')
+      ? acuteCrisis
+        ? `Step ${step} / ${DEMO_STEPS.length}`
+        : [`Step ${step} / ${DEMO_STEPS.length}`, beat?.title].filter(Boolean).join(' · ')
       : 'Demo tour';
-    caption.textContent = beat?.caption ?? '';
+    caption.textContent = acuteCrisis ? '' : (beat?.caption ?? '');
     // The beat's own title says the same; the server's label stands in when there is no beat.
-    scenario.textContent = (!beat && active && model?.dashboard.demoScenarioLabel) || '';
-    showComparison(beat?.showComparison ?? false);
+    scenario.textContent = acuteCrisis
+      ? ''
+      : (!beat && active && model?.dashboard.demoScenarioLabel) || '';
+    showComparison(!acuteCrisis && (beat?.showComparison ?? false));
     // After a reload the server still knows the step, but not its caption.
     offers.replaceChildren(
-      ...(beat && step
-        ? beatOffers(beat, step)
-        : step
-          ? [button('Replay this step', () => goToStep(step))]
-          : []),
+      ...(acuteCrisis
+        ? []
+        : beat && step
+          ? beatOffers(beat, step)
+          : step
+            ? [button('Replay this step', () => goToStep(step))]
+            : []),
     );
     for (const [index, pill] of stepPills.entries()) {
       if (DEMO_STEPS[index] === step) {

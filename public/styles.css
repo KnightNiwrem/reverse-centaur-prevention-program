@@ -336,28 +336,37 @@ input[type="radio"] {
   border-color: var(--terracotta);
 }
 
-/* Per-row actions stay quiet, so a list of nights is not a wall of buttons. */
+/* Per-row actions stay compact and tactile without turning lists into heavy button walls. */
 .button-row {
-  min-height: 2.25rem;
-  padding: 0.25rem 0.6rem;
-  color: var(--ink-muted);
-  font-size: 0.875rem;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-  background: transparent;
-  border-color: transparent;
-  border-radius: 8px;
+  min-height: 2.1rem;
+  padding: 0.25rem 0.65rem;
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
 }
 
 .button-row:hover,
 .button-row:focus-visible {
   color: var(--ink);
   background: var(--selected);
+  border-color: var(--control-border);
+}
+
+.button-row.button-danger {
+  color: var(--danger-text);
+  background: transparent;
+  border-color: color-mix(in srgb, var(--terracotta) 45%, var(--line));
 }
 
 .button-row.button-danger:hover,
 .button-row.button-danger:focus-visible {
   color: var(--danger-text);
+  background: color-mix(in srgb, var(--terracotta) 12%, transparent);
+  border-color: var(--terracotta);
 }
 
 .segmented {
@@ -727,6 +736,25 @@ summary {
   cursor: pointer;
 }
 
+.avatar-pill[hidden],
+.demo-launch[hidden],
+.progress-hairline[hidden] {
+  display: none;
+}
+
+.pill-portrait {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface);
+}
+
 .pill-portrait svg {
   display: block;
   width: 34px;
@@ -736,23 +764,29 @@ summary {
 .pill-text {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   min-width: 0;
   font-size: 0.68rem;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
-/* Long stage names take a second line rather than losing their end. */
+/* Keep the pill compact: one crisp line when score sits beneath, two lines at night. */
 .pill-stage {
   display: -webkit-box;
   overflow: hidden;
   overflow-wrap: normal;
   font-weight: 700;
   -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+:root[data-theme="night"] .pill-stage {
   -webkit-line-clamp: 2;
 }
 
 .pill-score {
   font-family: var(--font-mono);
+  font-size: 0.65rem;
   white-space: nowrap;
 }
 
@@ -768,14 +802,14 @@ summary {
   }
 }
 
-/* Fair Isle knit trim, Day Mode only. Painted inside the bar, so nothing below it moves. */
-:root[data-sweater="on"][data-theme="day"] .top-bar {
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='6'%3E%3Crect width='24' height='6' fill='%238e2e35'/%3E%3Cpath d='M0 5l6-3 6 3 6-3 6 3' fill='none' stroke='%23d4a24c' stroke-width='1.5'/%3E%3C/svg%3E")
-    repeat-x left bottom / auto 6px;
-}
-
+/* Fair Isle knit trim, Day Mode desktop only (keeps mobile hairline clean and unobstructed). */
 @media (min-width: 768px) {
+  :root[data-sweater="on"][data-theme="day"] .top-bar {
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='6'%3E%3Crect width='24' height='6' fill='%238e2e35'/%3E%3Cpath d='M0 5l6-3 6 3 6-3 6 3' fill='none' stroke='%23d4a24c' stroke-width='1.5'/%3E%3C/svg%3E")
+      repeat-x left bottom / auto 6px;
+  }
+
   .avatar-pill,
   .progress-hairline {
     display: none;
@@ -795,12 +829,16 @@ summary {
 
 @media (max-width: 767px) {
   .brand-title,
-  .demo-launch[data-active="false"] .demo-suffix {
+  .demo-launch .demo-suffix {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .demo-launch {
     white-space: nowrap;
   }
 
@@ -1242,14 +1280,19 @@ summary {
 
 .receipt-summary {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--gap);
+  gap: 0.75rem;
+  margin-bottom: 0.4rem;
+}
+
+.receipt-portrait {
+  flex: none;
 }
 
 .receipt-portrait svg {
   display: block;
-  width: 96px;
+  width: 68px;
   height: auto;
 }
 
@@ -1520,10 +1563,10 @@ summary {
 
 .demo-bar {
   flex: none;
-  max-height: 40dvh;
+  max-height: 30dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 clamp(0.75rem, 2vw, 1.25rem) 0.6rem;
+  padding: 0 clamp(0.75rem, 2vw, 1.25rem) 0.45rem;
   border-bottom: 2px dashed var(--terracotta);
   background: var(--card);
 }
@@ -1534,11 +1577,11 @@ summary {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem var(--gap);
+  gap: 0.35rem var(--gap);
 }
 
 .demo-progress {
-  margin-block: 0.5rem;
+  margin-block: 0.2rem 0.25rem;
 }
 
 /* The first row never moves, so Next stays under the same thumb on every step. */
@@ -1546,7 +1589,7 @@ summary {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding-block: 0.4rem;
+  padding-block: 0.3rem;
   background: var(--card);
 }
 
@@ -1969,19 +2012,46 @@ summary {
     font-size: 0.76rem;
   }
 
-  /* The tour leaves as much of the conversation in view as it can. */
+  /* The tour stays compact on phones so the live conversation stays front and center. */
   .demo-bar {
-    max-height: 48dvh;
-    padding-inline: 0.75rem;
+    max-height: 30dvh;
+    padding-inline: 0.65rem;
   }
 
-  .step-pills {
-    gap: 2px;
-    width: 100%;
+  .demo-bar .demo-nav {
+    gap: 0.25rem;
+    padding-block: 0.25rem;
+  }
+
+  .demo-bar .demo-badge {
+    padding: 0.1rem 0.4rem;
+    font-size: 0.72rem;
+  }
+
+  .demo-bar .demo-controls .button {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.6rem;
+    font-size: 0.82rem;
+  }
+
+  .demo-bar .demo-title {
+    font-size: 0.98rem;
+  }
+
+  .demo-bar .demo-caption {
+    font-size: 0.84rem;
+  }
+
+  .demo-bar .step-pills {
+    display: none;
+  }
+
+  .demo-bar .actions {
+    margin-top: 0.25rem;
   }
 
   .demo-bar .comparison figure {
-    --portrait-width: 4rem;
+    --portrait-width: 3.5rem;
   }
 
   /* The beat's caption already tells the story; the names are enough here. */
@@ -1989,12 +2059,8 @@ summary {
     display: none;
   }
 
-  /* "Demo" over "3/8", leaving room for the avatar pill. */
-  .demo-launch[data-active="true"] {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    line-height: 1.1;
+  .widget {
+    padding: 0.75rem 0.85rem;
   }
 }
 

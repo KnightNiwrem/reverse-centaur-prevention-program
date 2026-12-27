@@ -156,7 +156,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
       : provenance(latest, model.dashboard);
     sourceBadge.textContent = label;
     sourceBadge.dataset.mode = mode;
-    offlineHint.hidden = !providerDown;
+    offlineHint.hidden = !providerDown || model.acuteCrisis;
   }
 
   function sendMessage(message: string): void {
@@ -238,7 +238,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
           ? 'Write a message'
           : nightMode
             ? 'A few words, then bed…'
-            : 'Ask the stablekeeper, or tell me how you slept…',
+            : 'Ask or log last night…',
       );
       renderSource();
     },

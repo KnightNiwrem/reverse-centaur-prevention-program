@@ -40,14 +40,14 @@ function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-function errorResponse(status: number, message: string, field?: string) {
+function errorResponse(status: number, message: string, field?: string, explicitCode?: string) {
   const codes: Record<number, string> = {
     400: 'bad_request',
     404: 'not_found',
     409: 'profile_changed',
     422: 'validation_error',
   };
-  const code = codes[status] ?? 'internal_error';
+  const code = explicitCode ?? codes[status] ?? 'internal_error';
   const body: ApiErrorResponse = {
     error: { code, message, ...(field ? { details: { [field]: message } } : {}) },
   };
@@ -401,6 +401,8 @@ export function createApp(options: AppOptions = {}) {
       throw new InputError(
         'Operation Lullaby is unavailable while urgent safety guidance is active.',
         409,
+        undefined,
+        'crisis_active',
       );
     }
   }
@@ -478,7 +480,7 @@ export function createApp(options: AppOptions = {}) {
           error instanceof ProviderError
             ? json({ error: { code: error.code, message: error.message } }, error.status)
             : error instanceof InputError
-              ? errorResponse(error.status, error.message, error.field)
+              ? errorResponse(error.status, error.message, error.field, error.code)
               : errorResponse(500, 'Unable to complete the request.');
       }
       return request.method === 'HEAD'

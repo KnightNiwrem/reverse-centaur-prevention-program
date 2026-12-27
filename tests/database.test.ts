@@ -229,18 +229,41 @@ test('migration preserves personal data and legacy turns while retiring shared d
     INSERT INTO app_meta VALUES ('active_profile_id','demo'),('profile_revision','9'),('demo_step','2');
     INSERT INTO profiles SELECT 'demo',onboarded,settings,created_at,updated_at FROM profiles WHERE id='local';
     INSERT INTO coach_turns VALUES ('turn','local','user','Hello','morning','fallback_offline','gentle',NULL,0,0,NULL,'2026-12-20T01:00:00Z');
+    INSERT INTO coach_turns VALUES ('turn-a1','local','assistant','Old live reply','wind_down','direct_api','playful',NULL,0,0,NULL,'2026-12-20T01:01:00Z');
+    INSERT INTO coach_turns VALUES ('turn-a2','local','assistant','Old gateway reply','wind_down','sprites_gateway','playful',NULL,0,0,NULL,'2026-12-20T01:02:00Z');
+    INSERT INTO coach_turns VALUES ('turn-a3','local','assistant','Old local reply','wind_down','fallback_offline','gentle',NULL,0,0,NULL,'2026-12-20T01:03:00Z');
   `);
   legacy.close();
   db = new SleepDatabase(path, () => now);
   expect(db.getOrCreateProfile()).toEqual(profile);
   expect(db.revision()).toBe(9);
   expect(db.listIdeas()).toEqual([saved]);
-  expect(db.coachHistory()[0]).toMatchObject({
-    sourceMode: 'user_input',
-    distressLevel: 'none',
-    providerModel: null,
-    content: 'Hello',
-  });
+  expect(db.coachHistory()).toMatchObject([
+    {
+      sourceMode: 'user_input',
+      distressLevel: 'none',
+      providerModel: null,
+      content: 'Hello',
+    },
+    {
+      sourceMode: 'legacy_unrecorded',
+      distressLevel: 'none',
+      providerModel: null,
+      content: 'Old live reply',
+    },
+    {
+      sourceMode: 'legacy_unrecorded',
+      distressLevel: 'none',
+      providerModel: null,
+      content: 'Old gateway reply',
+    },
+    {
+      sourceMode: 'legacy_unrecorded',
+      distressLevel: 'none',
+      providerModel: null,
+      content: 'Old local reply',
+    },
+  ]);
   const sql = new Database(path);
   try {
     expect(sql.query("SELECT * FROM app_meta WHERE key='active_profile_id'").get()).toBeNull();

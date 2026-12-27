@@ -219,7 +219,27 @@ export const api = {
     return dashboard;
   },
 
-  getSleepReports: () => request<{ reports: SleepReport[] }>('GET', '/api/sleep', ['reports']),
+  getSleepReports: () =>
+    request<{ reports: SleepReport[]; profileId: string; profileRevision: number }>(
+      'GET',
+      '/api/sleep',
+      ['reports', 'profileId', 'profileRevision'],
+    ),
+
+  async loadConsistentSnapshot(): Promise<{ dashboard: DashboardState; reports: SleepReport[] }> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const dashboard = await api.getDashboard();
+      const history = await api.getSleepReports();
+      if (
+        history.profileId === dashboard.profile.id &&
+        history.profileRevision === dashboard.profileRevision
+      ) {
+        return { dashboard, reports: history.reports };
+      }
+    }
+    const dashboard = await api.getDashboard();
+    return { dashboard, reports: dashboard.recentReports };
+  },
 
   saveProfile: (input: ProfileUpdateInput) =>
     request<{ profile: UserProfile; todayLocalDate: string }>(
@@ -313,8 +333,12 @@ export const api = {
       ],
       { body: input, timeoutMs: GENERATION_TIMEOUT_MS },
     );
-    // A late reply must not point later writes back at a profile the page has left.
-    if (result.profileId === displayedProfile?.profileId) {
+    // A late reply must not regress the bound revision or point writes at another profile.
+    if (
+      displayedProfile &&
+      result.profileId === displayedProfile.profileId &&
+      result.profileRevision >= displayedProfile.profileRevision
+    ) {
       setProfileContext(result.profileId, result.profileRevision);
     }
     return result;

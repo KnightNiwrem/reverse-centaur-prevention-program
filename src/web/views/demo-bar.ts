@@ -7,6 +7,7 @@ import type {
 } from '../../domain/types.ts';
 import { ApiError, api } from '../api.ts';
 import { renderAvatarSvg } from '../avatars.ts';
+import { isAcuteCrisis } from '../display-rules.ts';
 import { button, el, setTrustedSvg, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
 
@@ -174,7 +175,8 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
 
   function beatOffers(beat: DemoBeatInfo, step: DemoStepNumber): HTMLElement[] {
     const elements: HTMLElement[] = [];
-    if (beat.triggerLullabyOffer) {
+    const acuteCrisis = isAcuteCrisis(model?.dashboard.coachHistory ?? []);
+    if (beat.triggerLullabyOffer && !acuteCrisis) {
       elements.push(
         button('Authorize Operation Lullaby', () => dependencies.openLullaby(), {
           class: 'button button-primary',

@@ -449,11 +449,39 @@ test('early waking, negated danger and historical gasping are distinct from curr
     'I have insomnia and don’t want to wake up at four.',
     'I’m not suicidal, just struggling with insomnia.',
     'Last week I woke up gasping during sleep.',
+    "I have insomnia but I don't have chest pain or trouble breathing.",
   ])
     expect((await coach(message)).turn.distressLevel).toBe('elevated_support');
-  expect((await coach("I am not suicidal, but I can't breathe")).turn.distressLevel).toBe(
-    'acute_crisis',
+  for (const message of [
+    "I am not suicidal, but I can't breathe",
+    "I don't have chest pain, but I'm struggling for breath right now.",
+  ])
+    expect((await coach(message)).turn.distressLevel).toBe('acute_crisis');
+});
+
+test('offline explicit danger and medical emergencies return deterministic safety guidance while scoped denials do not', async () => {
+  setup(fakeOpenAi('unconfigured'));
+  for (const message of [
+    'I am in danger right now.',
+    'I am having a medical emergency.',
+    "I'm struggling for breath right now.",
+    "I don't have chest pain, but I'm struggling for breath right now.",
+  ]) {
+    const result = await coach(message, { forceCameo: true });
+    expect(result.turn).toMatchObject({
+      sourceMode: 'deterministic_safety',
+      distressLevel: 'acute_crisis',
+      offerLullaby: false,
+      cameo: null,
+    });
+    expect(result.turn.content).toContain('emergency services now');
+  }
+  const denied = await api(
+    'coach/message',
+    { message: "I have insomnia but I don't have chest pain or trouble breathing." },
+    503,
   );
+  expect(denied.error.code).toBe('coach_unavailable');
 });
 
 test('personal reset during a headerless coach message rejects the late provider response', async () => {

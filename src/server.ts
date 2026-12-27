@@ -222,7 +222,16 @@ export function createApp(options: AppOptions = {}) {
         headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(file.size) },
       });
     },
-    'GET /api/sleep': (_, id) => json(db.getSleepHistory(id)),
+    'GET /api/sleep': (_, id) => {
+      const binding = db.bindProfile(id === 'local' ? undefined : id);
+      return json(
+        db.snapshot(binding, () => ({
+          ...db.getSleepHistory(binding.profileId),
+          profileId: binding.profileId,
+          profileRevision: binding.profileRevision,
+        })),
+      );
+    },
     'GET /api/coach/history': (_, id) => json({ history: db.coachHistory(id) }),
     'GET /api/ideas': (_, id) => json({ ideas: db.listIdeas(id) }),
     'GET /api/memories': (_, id) => json({ memories: db.listMemories(id) }),

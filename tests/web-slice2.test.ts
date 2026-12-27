@@ -441,16 +441,19 @@ describe('coach card', () => {
   };
 
   test('shows three turns, with one referral, saved badge and lullaby consent', () => {
-    const { view, opened } = coachWith([
-      turn('1'),
-      turn('2', { recommendProfessionalSupport: true }),
-      turn('3', { role: 'user' }),
-      turn('4', {
-        capturedIdeaId: 'idea-1',
-        recommendProfessionalSupport: true,
-        offerLullaby: true,
-      }),
-    ]);
+    const { view, opened } = coachWith(
+      [
+        turn('1'),
+        turn('2', { recommendProfessionalSupport: true }),
+        turn('3', { role: 'user' }),
+        turn('4', {
+          capturedIdeaId: 'idea-1',
+          recommendProfessionalSupport: true,
+          offerLullaby: true,
+        }),
+      ],
+      { nightMode: true },
+    );
     expect(findByClass(view.element, 'coach-turn')).toHaveLength(3);
     expect(findByClass(view.element, 'support-note')).toHaveLength(1);
     expect(findByClass(view.element, 'badge-saved')[0].textContent).toContain(
@@ -494,7 +497,7 @@ describe('coach card', () => {
       nightMode: true,
     });
     expect(sent[1].body.clientRequestId).toBe(sent[0].body.clientRequestId);
-    view.render(model({ dashboard: { coachHistory: [turn('9')] } }));
+    view.render(model({ nightMode: true, dashboard: { coachHistory: [turn('9')] } }));
     expect(findButton(view.element, 'Authorize Operation Lullaby')).toBeDefined();
   });
 
@@ -511,7 +514,7 @@ describe('coach card', () => {
     expect(badge([turn('1', { sourceMode: 'direct_api', providerModel: 'gpt-next' })])).toBe(
       'OpenAI · gpt-next',
     );
-    expect(badge([turn('1', { providerModel: null })])).toBe('OpenAI · gpt-6.1-terra');
+    expect(badge([turn('1', { providerModel: null })])).toBe('Earlier reply (provider unrecorded)');
     expect(badge([turn('1', { sourceMode: 'demo_scripted' })], openAiReady)).toBe('Scripted Demo');
     expect(badge([turn('1', { sourceMode: 'deterministic_safety' })], openAiReady)).toBe(
       'Safety Guidance (Offline)',
@@ -899,7 +902,7 @@ describe('profile-bound writes', () => {
     expect(sent[5].headers).toMatchObject(bound('local', 5));
   });
 
-  test('a late coach reply does not point writes back at the profile it came from', async () => {
+  test('a late coach reply does not point writes back at the profile or older revision it came from', async () => {
     const sent = serve(({ path }) =>
       path === '/api/coach/message'
         ? reply({ profileId: 'demo:a', profileRevision: 4 })
@@ -909,6 +912,16 @@ describe('profile-bound writes', () => {
     await api.sendCoachMessage({ message: 'hello' });
     await api.deleteIdea('one');
     expect(sent[1].headers).toMatchObject(bound('local', 5));
+
+    const sameProfileSent = serve(({ path }) =>
+      path === '/api/coach/message'
+        ? reply({ profileId: 'local', profileRevision: 1 })
+        : { deleted: true },
+    );
+    api.setProfileContext('local', 2);
+    await api.sendCoachMessage({ message: 'hello again' });
+    await api.deleteIdea('two');
+    expect(sameProfileSent[1].headers).toMatchObject(bound('local', 2));
   });
 
   test('reset confirms the profile in the body and headers, then follows the new revision', async () => {
@@ -1024,5 +1037,195 @@ describe('memory and privacy dialog', () => {
       'OpenAI Responses API (gpt-6.1-terra, low reasoning effort).',
     );
     expect(connected.text()).toContain('Narration voiceConnected.');
+  });
+});
+
+describe('M3 steward regression guards', () => {
+  test('legacy unrecorded turns never display as OpenAI, and night lullaby offers hide in day mode', () => {
+    const legacyTurn: CoachTurn = {
+      id: 'legacy-1',
+      profileId: 'local',
+      role: 'assistant',
+      content: 'Earlier advice.',
+      mode: 'wind_down',
+      sourceMode: 'legacy_unrecorded',
+      providerModel: null,
+      tone: 'playful',
+      distressLevel: 'none',
+      capturedIdeaId: null,
+      offerLullaby: true,
+      recommendProfessionalSupport: false,
+      cameo: null,
+      createdAt: '2026-12-20T01:00:00Z',
+    };
+    const coach = createCoachView({ onReply: async () => {}, openLullaby: () => {} });
+    coach.render(model({ nightMode: true, dashboard: { coachHistory: [legacyTurn] } }));
+    const badge = findByClass(coach.element, 'coach-source')[0];
+    expect(badge?.textContent).toBe('Earlier reply (provider unrecorded)');
+    expect(findAll(coach.element, 'button').map((b) => b.textContent)).toContain(
+      'Authorize Operation Lullaby',
+    );
+
+    // Switching to Day mode hides the stored night lullaby offer without needing a new message.
+    coach.render(model({ nightMode: false, dashboard: { coachHistory: [legacyTurn] } }));
+    expect(findAll(coach.element, 'button').map((b) => b.textContent)).not.toContain(
+      'Authorize Operation Lullaby',
+    );
+
+    // Empty coach list uses daytime copy in day mode.
+    coach.render(model({ nightMode: false, dashboard: { coachHistory: [] } }));
+    expect(fake(coach.element).textContent).toContain('Morning Inbox');
+  });
+
+  test('acute crisis hides demo lullaby offers and avatar commentary while preserving score and recovery', async () => {
+    const crisisTurn: CoachTurn = {
+      id: 'crisis-1',
+      profileId: 'demo:a',
+      role: 'assistant',
+      content: 'Please call local emergency services now.',
+      mode: 'wind_down',
+      sourceMode: 'deterministic_safety',
+      providerModel: null,
+      tone: 'compassionate',
+      distressLevel: 'acute_crisis',
+      capturedIdeaId: null,
+      offerLullaby: false,
+      recommendProfessionalSupport: true,
+      cameo: null,
+      createdAt: '2026-12-26T23:00:00Z',
+    };
+    const ordinaryTurn: CoachTurn = {
+      ...crisisTurn,
+      id: 'ok-2',
+      content: 'Glad you are feeling steadier today.',
+      sourceMode: 'sprites_gateway',
+      providerModel: 'gpt-6.1-terra',
+      tone: 'playful',
+      distressLevel: 'none',
+      recommendProfessionalSupport: false,
+    };
+
+    const step8Dashboard = model({
+      dashboard: { demoActive: true, demoStep: 8, coachHistory: [] },
+    }).dashboard;
+    serve(() => ({
+      beat: {
+        step: 8,
+        totalSteps: 8,
+        title: 'Operation Lullaby',
+        caption: 'Time to tuck in.',
+        highlightFeature: 'Bedtime Companion',
+        showComparison: false,
+        suggestedResearchObstacle: null,
+        suggestedBedtimeInterest: 'otters',
+        triggerLullabyOffer: true,
+      },
+      dashboard: step8Dashboard,
+      coachResult: null,
+      researchResult: null,
+      bedtimeResult: null,
+    }));
+    const bar = createDemoBar({
+      onStep: async () => {},
+      onExit: async () => {},
+      openLullaby: () => {},
+      showHighlight: () => {},
+    });
+    bar.goToStep(8);
+    await settled();
+    bar.render(model({ dashboard: { ...step8Dashboard, coachHistory: [crisisTurn] } }));
+    expect(findAll(bar.element, 'button').map((b) => b.textContent)).not.toContain(
+      'Authorize Operation Lullaby',
+    );
+
+    const feedback: CheckInFeedback = {
+      tone: 'playful',
+      factualSummary: '4h 0m vs 8h 0m goal · score 30.00 (-20.00).',
+      stablekeeperMessage: 'Full horse head achieved. Time to close the lid.',
+      tonightNextStep: 'Save one next step and shut the lid.',
+      clarificationPrompt: null,
+      recommendProfessionalSupport: false,
+      stageChanged: true,
+    };
+    const hero = createAvatarHero({ editReport: () => {} });
+    hero.render(
+      model({
+        distressed: true,
+        nightFeedback: { feedback, localDate: '2026-12-26' },
+        dashboard: { coachHistory: [crisisTurn] },
+      }),
+    );
+    expect(fake(hero.element).textContent).toContain('4h 0m vs 8h 0m goal');
+    expect(fake(hero.element).textContent).not.toContain('Full horse head achieved');
+    expect(fake(hero.element).textContent).not.toContain('Save one next step');
+
+    // Recovery on the next ordinary turn restores normal commentary without changing score.
+    hero.render(
+      model({
+        distressed: false,
+        nightFeedback: { feedback, localDate: '2026-12-26' },
+        dashboard: { coachHistory: [crisisTurn, ordinaryTurn] },
+      }),
+    );
+    expect(fake(hero.element).textContent).toContain('Full horse head achieved');
+  });
+
+  test('loadConsistentSnapshot discards mismatched history across demo switch and reset', async () => {
+    const personalNote = {
+      id: 'rep-local',
+      profileId: 'local',
+      localDate: '2026-12-26',
+      helpfulNote: 'Private personal note',
+    } as SleepReport;
+    const demoReport = {
+      id: 'rep-demo',
+      profileId: 'demo:a',
+      localDate: '2026-12-21',
+      helpfulNote: 'Simulated demo note',
+    } as SleepReport;
+    let dashCalls = 0;
+    let sleepCalls = 0;
+    serve(({ path }) => {
+      if (path === '/api/dashboard') {
+        dashCalls += 1;
+        return dashCalls === 1
+          ? model({ dashboard: { profile: { id: 'local' } as never, profileRevision: 0 } })
+              .dashboard
+          : model({
+              dashboard: {
+                demoActive: true,
+                profile: { id: 'demo:a' } as never,
+                profileRevision: 1,
+                recentReports: [demoReport],
+              },
+            }).dashboard;
+      }
+      sleepCalls += 1;
+      return sleepCalls === 1
+        ? { profileId: 'demo:a', profileRevision: 1, reports: [demoReport] }
+        : { profileId: 'demo:a', profileRevision: 1, reports: [demoReport] };
+    });
+    const switched = await api.loadConsistentSnapshot();
+    expect(switched.dashboard.profile.id).toBe('demo:a');
+    expect(switched.reports).toEqual([demoReport]);
+
+    // Same-profile reset mismatch falls back to the consistent dashboard snapshot, never mixing stale reports.
+    let resetDash = 0;
+    serve(({ path }) => {
+      if (path === '/api/dashboard') {
+        resetDash += 1;
+        return model({
+          dashboard: {
+            profile: { id: 'local' } as never,
+            profileRevision: resetDash,
+            recentReports: [],
+          },
+        }).dashboard;
+      }
+      return { profileId: 'local', profileRevision: 0, reports: [personalNote] };
+    });
+    const afterReset = await api.loadConsistentSnapshot();
+    expect(afterReset.dashboard.profileRevision).toBe(4);
+    expect(afterReset.reports).toEqual([]);
   });
 });

@@ -34,6 +34,7 @@ export type CoachSourceMode =
   | 'direct_api'
   | 'demo_scripted'
   | 'deterministic_safety'
+  | 'legacy_unrecorded'
   | 'user_input';
 
 export type ProviderConnectionMode = 'sprites_gateway' | 'direct_api' | 'unavailable';

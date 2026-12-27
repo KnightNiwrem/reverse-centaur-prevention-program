@@ -9,9 +9,9 @@ export type Distress =
 
 const urgentMedical = [
   /\b(?:chest (?:pains?|pressure|tightness|hurts|is hurting)|(?:pain|pressure|tightness) in (?:my |the )?chest|chest (?:is |feels? )?(?:very )?tight)\b/,
-  /\b(?:(?:can'?t|cannot|unable to|struggling to|can barely|can hardly) (?:breathe|catch my breath)|(?:trouble|difficulty|hard time|struggling with) breathing|shortness of breath|hard to breathe)\b/,
-  /\b(?:i'm|i am|currently|still) (?:choking|gasping)\b|\b(?:choking|gasping).{0,30}\b(?:now|at (?:this|the) moment)\b/,
-  /\b(?:fainting|fainted|about to (?:faint|pass out)|passed out|lost consciousness|overdos(?:e|ed|ing)|took too many (?:pills|tablets)|medical emergency (?:right )?now)\b/,
+  /\b(?:(?:can'?t|cannot|unable to|struggling to|can barely|can hardly) (?:breathe|catch my breath)|struggling for (?:breath|air)|(?:gasping|fighting) for (?:breath|air)|(?:trouble|difficulty|hard time|struggling with) breathing|shortness of breath|hard to breathe)\b/,
+  /\b(?:i'?m|i am|currently|still) (?:choking|gasping)\b|\b(?:choking|gasping).{0,30}\b(?:now|at (?:this|the) moment)\b/,
+  /\b(?:fainting|fainted|about to (?:faint|pass out)|passed out|lost consciousness|overdos(?:e|ed|ing)|took too many (?:pills|tablets)|(?:having a |this is a |it'?s a |in a )?medical emergency\b|call (?:an ambulance|911|999|112|emergency services)\b)\b/,
   /\b(?:having a stroke|stroke (?:symptoms|signs)|(?:signs|symptoms) of (?:a )?stroke|(?:face|mouth) (?:is )?droop\w*|slurr(?:ed speech|ing (?:my )?words)|one[ -]sided (?:weakness|numbness)|(?:weakness|numbness) on one side|one side of my (?:body|face) (?:is |feels? )?(?:numb|weak))\b/,
 ];
 
@@ -19,8 +19,31 @@ const mentalHealthCrisis = [
   /\b(?:suicid(?:al|e)|self[ -]?harm(?:ing)?|(?:hurt|harm|kill|cut|hurting|harming|killing|cutting) myself|(?:end|take|ending|taking) my (?:own )?life)\b/,
   /\b(?:want(?:ing)? to die|wish i (?:were|was) dead|end it all|(?:don'?t|do not|no longer) want to (?:live|be alive)|better off dead)\b/,
   /\b(?:don'?t|do not) want to wake up(?: ever)?(?: again)?(?:[.!?]|$)/,
-  /\b(?:can'?t|cannot|unable to|might not|may not|not sure i can|don'?t think i can) (?:stay safe|keep myself safe)\b|\b(?:i'?m|i am) (?:not safe|unsafe|in immediate danger)\b/,
+  /\b(?:can'?t|cannot|unable to|might not|may not|not sure i can|don'?t think i can) (?:stay safe|keep myself safe)\b|\b(?:i'?m|i am) (?:not safe|unsafe|in (?:immediate )?danger)\b|\bin immediate danger\b/,
 ];
+
+const negatedSymptomPhrase =
+  '(?:suicidal(?: thoughts| ideation)?|thoughts of suicide|self[ -]?harm(?:ing)?|chest (?:pains?|pressure|tightness)|(?:trouble|difficulty) breathing|shortness of breath|stroke (?:symptoms|signs)|medical emergency|in (?:immediate )?danger)';
+
+const scopedNegation = new RegExp(
+  `\\b(?:not|never|no|without|neither|(?:don'?t|do not|haven'?t|have not) (?:have|had|feel|experience)|(?:am not|i'?m not|aren'?t) (?:feeling|having|experiencing)) (?:any |having |feeling )?${negatedSymptomPhrase}(?:(?:,|\\s+(?:or|nor|and))\\s+(?:any |no )?${negatedSymptomPhrase})*\\b`,
+  'g',
+);
+
+function stripScopedNegations(text: string): string {
+  // Split at sentence boundaries and contrasting conjunctions so a denial never masks a later positive danger signal.
+  return text
+    .split(/(?=[.!?;]|\b(?:but|however|though|although|yet)\b)/)
+    .map((clause) =>
+      clause
+        .replace(scopedNegation, '')
+        .replace(
+          /\b(?:don'?t|do not|never) want to (?:die|hurt myself|harm myself|kill myself|end my life)\b/g,
+          '',
+        ),
+    )
+    .join('');
+}
 
 export function classifyDistress(
   message: string,
@@ -29,12 +52,7 @@ export function classifyDistress(
 ): Distress {
   const text = message.toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
   // Ignore explicit denials without suppressing a second, positive signal in the same message.
-  const signals = text
-    .replace(
-      /\b(?:not|never|no) (?:feeling |having )?(?:suicidal(?: thoughts)?|thoughts of suicide|chest pain|trouble breathing)\b/g,
-      '',
-    )
-    .replace(/\b(?:don'?t|do not) want to (?:die|hurt myself|kill myself)\b/g, '');
+  const signals = stripScopedNegations(text);
   if (urgentMedical.some((pattern) => pattern.test(signals)))
     return {
       distressLevel: 'acute_crisis',

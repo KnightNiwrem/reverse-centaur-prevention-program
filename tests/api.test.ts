@@ -397,6 +397,49 @@ test('every write rejects stale or incomplete headers before doing work and rese
   expect(await api('GET', 'dashboard')).toEqual(snapshot);
 });
 
+test('sleep history endpoint binds profileId and profileRevision across switches and resets', async () => {
+  await api('PUT', 'profile', profile);
+  await api('POST', 'sleep', { ...excellent, helpfulNote: 'Private local note' });
+  const localDash = await api('GET', 'dashboard');
+  const localSleep = await api('GET', 'sleep');
+  expect(localSleep).toMatchObject({
+    profileId: localDash.profile.id,
+    profileRevision: localDash.profileRevision,
+  });
+  expect(localSleep.reports[0].helpfulNote).toBe('Private local note');
+
+  const demoStepRes = await app.fetch(
+    new Request('http://localhost/api/demo/step', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ step: 1 }),
+    }),
+  );
+  const cookie = demoStepRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+  const demoStep = await demoStepRes.json();
+  const demoSleep = await (
+    await app.fetch(new Request('http://localhost/api/sleep', { headers: { Cookie: cookie } }))
+  ).json();
+  expect(demoSleep).toMatchObject({
+    profileId: demoStep.dashboard.profile.id,
+    profileRevision: demoStep.dashboard.profileRevision,
+  });
+  expect(demoSleep.profileId).not.toBe(localSleep.profileId);
+
+  const resetRes = await api('POST', 'privacy/reset', {
+    confirm: true,
+    profileId: 'local',
+    profileRevision: localDash.profileRevision,
+  });
+  const afterResetSleep = await api('GET', 'sleep');
+  expect(afterResetSleep).toMatchObject({
+    profileId: 'local',
+    profileRevision: resetRes.dashboard.profileRevision,
+    reports: [],
+  });
+  expect(afterResetSleep.profileRevision).toBeGreaterThan(localSleep.profileRevision);
+});
+
 test('unavailable or failed providers leave manual check-ins, progression and personal controls usable', async () => {
   for (const mode of ['unconfigured', 'failure'] as const) {
     app.close();

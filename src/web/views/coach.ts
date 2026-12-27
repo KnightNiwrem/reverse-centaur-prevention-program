@@ -52,26 +52,29 @@ function provenance(
   latest: CoachTurn | undefined,
   { demoActive, connectors }: DashboardState,
 ): { label: string; mode: CoachSourceMode | ProviderConnectionMode } {
-  switch (latest?.sourceMode) {
+  if (!latest) {
+    if (demoActive) {
+      return { label: 'Scripted Demo', mode: 'demo_scripted' };
+    }
+    const { configured, model, mode } = connectors.llm;
+    return configured
+      ? { label: `OpenAI Ready · ${model ?? DEFAULT_OPENAI_MODEL}`, mode }
+      : { label: 'OpenAI Unavailable', mode: 'unavailable' };
+  }
+  switch (latest.sourceMode) {
     case 'sprites_gateway':
     case 'direct_api':
-      return {
-        label: `OpenAI · ${latest.providerModel ?? DEFAULT_OPENAI_MODEL}`,
-        mode: latest.sourceMode,
-      };
+      return latest.providerModel
+        ? { label: `OpenAI · ${latest.providerModel}`, mode: latest.sourceMode }
+        : { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
     case 'demo_scripted':
       return { label: 'Scripted Demo', mode: 'demo_scripted' };
     case 'deterministic_safety':
       return { label: 'Safety Guidance (Offline)', mode: 'deterministic_safety' };
-    default: {
-      if (demoActive) {
-        return { label: 'Scripted Demo', mode: 'demo_scripted' };
-      }
-      const { configured, model, mode } = connectors.llm;
-      return configured
-        ? { label: `OpenAI Ready · ${model ?? DEFAULT_OPENAI_MODEL}`, mode }
-        : { label: 'OpenAI Unavailable', mode: 'unavailable' };
-    }
+    case 'legacy_unrecorded':
+      return { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
+    default:
+      return { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
   }
 }
 
@@ -209,6 +212,7 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
       });
     const offerLullaby =
       latest !== undefined &&
+      model.nightMode &&
       !acuteCrisis &&
       (latest.offerLullaby ||
         (latestReply?.turn.id === latest.id &&
@@ -220,6 +224,7 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
 
     const state = JSON.stringify([
       turns.map((turn) => turn.id),
+      model.nightMode,
       cameoAllowed,
       offerLullaby,
       latestReply?.turn.id,
@@ -228,12 +233,15 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
       return;
     }
     renderedState = state;
+    const emptyPrompt = model.nightMode
+      ? 'Tell the stablekeeper what is in the way of bed.'
+      : 'Ask about last night, your Morning Inbox, or tonight’s wind-down.';
     turnList.replaceChildren(
       ...(turns.length > 0
         ? turns.map((turn) =>
             turnEntry(turn, turn === latest ? extras(turn, cameoAllowed, offerLullaby) : []),
           )
-        : [el('li', { class: 'empty' }, 'Tell the stablekeeper what is in the way of bed.')]),
+        : [el('li', { class: 'empty' }, emptyPrompt)]),
     );
   }
 

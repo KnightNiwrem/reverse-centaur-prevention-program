@@ -52,12 +52,8 @@ interface StableData {
   reports: SleepReport[];
 }
 
-async function loadStableData(): Promise<StableData> {
-  // The dashboard comes last: receiving it binds later writes to its profile, so no other request
-  // may keep it off the screen.
-  const { reports } = await api.getSleepReports();
-  const dashboard = await api.getDashboard();
-  return { dashboard, reports };
+function loadStableData(): Promise<StableData> {
+  return api.loadConsistentSnapshot();
 }
 
 /** Replaces or adds one night, newest first like the server's list. */
@@ -182,9 +178,17 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   /** Fills in the nights older than those a dashboard carries. */
   async function loadFullHistory(): Promise<void> {
     const thisRefresh = latestRefresh;
-    const { reports: allReports } = await api.getSleepReports();
-    if (thisRefresh === latestRefresh) {
-      reports = allReports;
+    const expectedProfileId = dashboard.profile.id;
+    const expectedRevision = dashboard.profileRevision;
+    const fetched = await api.getSleepReports();
+    if (
+      thisRefresh === latestRefresh &&
+      fetched.profileId === expectedProfileId &&
+      fetched.profileRevision === expectedRevision &&
+      dashboard.profile.id === expectedProfileId &&
+      dashboard.profileRevision === expectedRevision
+    ) {
+      reports = fetched.reports;
       render();
     }
   }

@@ -1,5 +1,6 @@
 import type { SleepReport } from '../../domain/types.ts';
 import { renderAvatarSvg } from '../avatars.ts';
+import { isAcuteCrisis } from '../display-rules.ts';
 import { button, el, scrollToElement, setTrustedSvg } from '../dom.ts';
 import { formatLocalDate, formatScore, formatScoreChange, STAGE_LABELS } from '../format.ts';
 import { reportFor, type View, type ViewModel } from '../view.ts';
@@ -91,15 +92,23 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
           ]
         : [];
 
+    const acuteCrisis = isAcuteCrisis(dashboard.coachHistory);
+    const deltaCard = el(
+      'div',
+      { class: 'delta-card', 'data-stage-changed': String(feedback.stageChanged) },
+      el('h3', {}, localDate ? `What changed: ${formatLocalDate(localDate)}` : 'What changed'),
+      el('p', {}, feedback.factualSummary),
+      change && el('p', { class: 'metric' }, change),
+    );
+    // Pause avatar commentary and bedtime tips while an acute safety alert is active.
+    if (acuteCrisis) {
+      feedbackPanel.replaceChildren(...earlierNightNotice, deltaCard);
+      return;
+    }
+
     feedbackPanel.replaceChildren(
       ...earlierNightNotice,
-      el(
-        'div',
-        { class: 'delta-card', 'data-stage-changed': String(feedback.stageChanged) },
-        el('h3', {}, localDate ? `What changed: ${formatLocalDate(localDate)}` : 'What changed'),
-        el('p', {}, feedback.factualSummary),
-        change && el('p', { class: 'metric' }, change),
-      ),
+      deltaCard,
       el('blockquote', { class: 'stablekeeper' }, feedback.stablekeeperMessage),
       el('p', { class: 'next-step' }, el('strong', {}, 'Tonight: '), feedback.tonightNextStep),
       ...(feedback.clarificationPrompt

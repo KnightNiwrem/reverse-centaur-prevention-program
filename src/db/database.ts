@@ -230,7 +230,8 @@ export class SleepDatabase {
       this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idea_request
         ON captured_ideas(profile_id,client_request_id) WHERE client_request_id IS NOT NULL`);
       const turns = this.sql.query<{ name: string }, []>('PRAGMA table_info(coach_turns)').all();
-      if (!turns.some((column) => column.name === 'provider_model'))
+      const addingProviderModel = !turns.some((column) => column.name === 'provider_model');
+      if (addingProviderModel)
         this.sql.exec('ALTER TABLE coach_turns ADD COLUMN provider_model TEXT');
       if (!turns.some((column) => column.name === 'distress_level'))
         this.sql.exec(
@@ -246,6 +247,9 @@ export class SleepDatabase {
         DELETE FROM exa_cache WHERE query LIKE 'demo:%' AND NOT EXISTS (
           SELECT 1 FROM demo_sessions WHERE query GLOB profile_id || ':*');
         UPDATE coach_turns SET source_mode='user_input' WHERE role='user' AND source_mode='fallback_offline';
+        UPDATE coach_turns SET source_mode='legacy_unrecorded'
+          WHERE role='assistant' AND provider_model IS NULL
+          AND source_mode IN ('sprites_gateway','direct_api','fallback_offline');
       `);
     });
   }

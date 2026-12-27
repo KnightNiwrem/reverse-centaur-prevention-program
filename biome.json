@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!bun.lock"]
+    "includes": ["**", "!bun.lock", "!PROJECT_OUTLINE.md", "!.agents"]
   },
   "formatter": {
     "enabled": true,

@@ -72,4 +72,4 @@ The script syncs the app to `/home/sprite/app`, stores SQLite and cached lullaby
 
 - This is a humorous personal sleep companion, **not** a clinical tool, diagnostic aid, or medical treatment. Repeated sleep difficulty surfaces a plain recommendation to consult a doctor or sleep specialist.
 - Single-user architecture: keep your personal Sprite URL private (`auth: sprite`) and use only synthetic data in public demos.
-- Exa queries send only sanitized topical keywords (no names or personal notes). Speechify TTS receives only the fixed fictional lullaby script. All data can be inspected, edited, or deleted via the in-app **Privacy & data** drawer.
+- Exa queries send only sanitized topical keywords (no names or personal notes). Speechify TTS receives only the fixed fictional lullaby script. Memories can be inspected, edited, or deleted and all stored data can be wiped cleanly via the in-app **Privacy & data** drawer.

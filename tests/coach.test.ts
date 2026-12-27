@@ -476,14 +476,19 @@ test('offline explicit danger and medical emergencies return deterministic safet
     });
     expect(result.turn.content).toContain('emergency services now');
   }
+  setup(fakeOpenAi('unconfigured'));
   for (const message of [
     "I have insomnia but I don't have chest pain or trouble breathing.",
+    "I have insomnia but I don't have chest pain, shortness of breath or trouble breathing.",
+    "I have insomnia but I don't have chest pain, shortness of breath, or trouble breathing.",
     'I have insomnia. This is not a medical emergency.',
     'I am not having a medical emergency, just insomnia.',
     "I'm not struggling for breath, just unable to sleep.",
   ]) {
     const denied = await api('coach/message', { message }, 503);
     expect(denied.error.code).toBe('coach_unavailable');
+    expect(app.db.coachHistory()).toEqual([]);
+    await api('lullaby', { includeAudio: false }, 200);
   }
   const positiveAfterDenial = await coach(
     "I'm not struggling for breath, but I am having chest pain right now.",

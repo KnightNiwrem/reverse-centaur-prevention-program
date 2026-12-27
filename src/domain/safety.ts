@@ -26,7 +26,7 @@ const negatedSymptomPhrase =
   '(?:suicidal(?: thoughts| ideation)?|thoughts of suicide|self[ -]?harm(?:ing)?|chest (?:pains?|pressure|tightness)|(?:trouble|difficulty|hard time|struggling with) breathing|struggling (?:for (?:breath|air)|to (?:breathe|catch my breath))|(?:gasping|fighting) for (?:breath|air)|shortness of breath|hard to breathe|stroke (?:symptoms|signs)|medical emergency|in (?:immediate )?danger)';
 
 const scopedNegation = new RegExp(
-  `\\b(?:not|never|no|without|neither|(?:don'?t|do not|haven'?t|have not) (?:have|had|feel|experience)|(?:am not|i'?m not|aren'?t) (?:feeling|having|experiencing)) (?:(?:having|feeling|experiencing) )?(?:any |a |an )?${negatedSymptomPhrase}(?:(?:,|\\s+(?:or|nor|and))\\s+(?:any |no |a |an )?${negatedSymptomPhrase})*\\b`,
+  `\\b(?:not|never|no|without|neither|(?:don'?t|do not|haven'?t|have not) (?:have|had|feel|experience)|(?:am not|i'?m not|aren'?t) (?:feeling|having|experiencing)) (?:(?:having|feeling|experiencing) )?(?:any |a |an )?${negatedSymptomPhrase}(?:(?:,\\s*(?:or|nor|and)|,|\\s+(?:or|nor|and))\\s+(?:any |no |a |an )?${negatedSymptomPhrase})*\\b`,
   'g',
 );
 

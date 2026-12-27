@@ -1,6 +1,6 @@
 import type { CapturedIdea, IdeaStatus } from '../../domain/types.ts';
 import { api, createClientRequestIds } from '../api.ts';
-import { button, el, field, runOnce, statusLine } from '../dom.ts';
+import { button, createFold, el, field, revealAndFocus, runOnce, statusLine } from '../dom.ts';
 import type { View } from '../view.ts';
 
 interface IdeaInboxDependencies {
@@ -9,8 +9,13 @@ interface IdeaInboxDependencies {
   onChanged(): Promise<void>;
 }
 
+export interface IdeaInboxView extends View {
+  /** Unfolds the Morning Inbox and scrolls to it. */
+  revealInbox(): void;
+}
+
 /** Capture ends with a closure message instead of an invitation to keep brainstorming. */
-export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
+export function createIdeaInbox(dependencies: IdeaInboxDependencies): IdeaInboxView {
   const title = el('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
   const essence = el('textarea', { rows: 2, maxlength: 500 });
   const nextStep = el('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
@@ -55,13 +60,14 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
   const activeDisclosure = el('details', {}, activeSummary, activeList);
   const doneDisclosure = el('details', {}, doneSummary, doneList);
   const heading = el('h2', { tabindex: -1 }, 'Midnight idea dump');
+  // By day a phone is for reviewing the inbox, and at night the coach is the way in.
+  const manualCapture = createFold('Park an idea manually', 'manual-capture', form, closure);
   const element = el(
     'section',
     { class: 'card ideas-card' },
     heading,
-    el('p', { class: 'hint' }, 'Put the idea down. It will be in your Morning Inbox.'),
-    form,
-    closure,
+    el('p', { class: 'hint secondary' }, 'Put the idea down. It will be in your Morning Inbox.'),
+    manualCapture.element,
     activeDisclosure,
     doneDisclosure,
     listStatus.element,
@@ -79,7 +85,7 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
 
   function statusButton(idea: CapturedIdea, status: IdeaStatus, label: string): HTMLButtonElement {
     return button(label, (trigger) => change(trigger, () => api.updateIdea(idea.id, { status })), {
-      class: 'button button-quiet',
+      class: 'button button-row',
       'aria-label': `${label}: ${idea.title}`,
     });
   }
@@ -110,7 +116,7 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
               change(trigger, () => api.deleteIdea(idea.id));
             }
           },
-          { class: 'button button-quiet button-danger', 'aria-label': `Delete: ${idea.title}` },
+          { class: 'button button-row button-danger', 'aria-label': `Delete: ${idea.title}` },
         ),
       ),
     );
@@ -165,7 +171,10 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
 
   return {
     element,
-    render({ dashboard, nightMode }) {
+    render({ dashboard, nightMode, compactLayout }) {
+      // A half-typed note or a fresh closure message stays on screen as night falls.
+      const inUse = !closure.hidden || [title, essence, nextStep].some((control) => control.value);
+      manualCapture.follow(nightMode || compactLayout, inUse);
       if (renderedNightMode !== nightMode) {
         activeDisclosure.open = !nightMode;
         doneDisclosure.open = false;
@@ -182,6 +191,10 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
       doneSummary.textContent = `Done (${done.length})`;
       doneDisclosure.hidden = done.length === 0;
       doneList.replaceChildren(...done.map(entry));
+    },
+    revealInbox() {
+      activeDisclosure.open = true;
+      revealAndFocus(activeSummary);
     },
   };
 }

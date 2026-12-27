@@ -159,7 +159,22 @@ test('every beat is independently replayable, real scores and local rows survive
   });
   expect(six.researchResult?.citations).toHaveLength(1);
   expect(six.researchResult?.cameo).toBeNull();
-  expect(seven.dashboard.recentReports).toEqual([]);
+  // The finale keeps Pip's recovery instead of starting over with a blank stall.
+  for (const finale of [seven, eight]) {
+    expect(finale.dashboard.avatar).toEqual(five.dashboard.avatar);
+    expect(finale.dashboard.avatar.stage).toBe('true_centaur');
+  }
+  // The sweater is chosen on steps 1 and 5, and stays chosen (but paused) on the insomnia beat.
+  expect(stages.map((stage) => stage.dashboard.profile.festiveSweater)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+  ]);
   expect(seven.researchResult?.cameo?.mareLine).toContain('six to eight hay bales');
   expect(seven.researchResult?.cameo?.stablekeeperOverrule).toBeTruthy();
   expect(seven.researchResult?.citations).toHaveLength(1);

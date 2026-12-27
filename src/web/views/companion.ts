@@ -1,6 +1,15 @@
 import type { BedtimeContentResult, ExaCitation, ExaResearchResult } from '../../domain/types.ts';
 import { api } from '../api.ts';
-import { button, el, externalLink, field, runOnce, statusLine } from '../dom.ts';
+import {
+  button,
+  createFold,
+  el,
+  externalLink,
+  field,
+  revealAndFocus,
+  runOnce,
+  statusLine,
+} from '../dom.ts';
 import { allowsMareCameo, isAcuteCrisis } from '../display-rules.ts';
 import { SOURCE_MODE_LABELS } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
@@ -106,6 +115,10 @@ export interface CompanionView extends View {
   showReading(result: BedtimeContentResult): void;
   /** Prefills the search and bedtime forms without sending anything. */
   suggest(suggestion: { obstacle: string | null; interest: string | null }): void;
+  /** Unfolds the bedtime reading and puts its button under the reader's thumb. */
+  openReading(): void;
+  /** Scrolls to the Chief Safety Mare, or to the card when she is not on screen. */
+  revealCameo(): void;
 }
 
 /** Exa-backed sleep research and calm bedtime reading. */
@@ -264,12 +277,9 @@ export function createCompanion(dependencies: CompanionDependencies): CompanionV
       panel: el('div', {}, bedtimeForm, reading, lullabyButton),
     },
   ]);
-  const element = el(
-    'section',
-    { class: 'card companion-card' },
-    el('h2', {}, 'Research & bedtime companion'),
-    tabSet.element,
-  );
+  const fold = createFold('Search or have something read', 'companion-fold', tabSet.element);
+  const heading = el('h2', { tabindex: -1 }, 'Research & bedtime companion');
+  const element = el('section', { class: 'card companion-card' }, heading, fold.element);
   let renderedNightMode: boolean | null = null;
 
   return {
@@ -283,6 +293,9 @@ export function createCompanion(dependencies: CompanionDependencies): CompanionV
           tabSet.select('bedtime');
         }
       }
+      // Results already on screen are being read, so they are not folded away.
+      const hasResults = researchResults.children.length > 0 || reading.children.length > 0;
+      fold.follow(next.nightMode || next.compactLayout, hasResults);
       lullabyButton.hidden = isAcuteCrisis(next.dashboard.coachHistory);
       // A cameo already on screen leaves as soon as the mood no longer allows it.
       if (!mareIsAllowed()) {
@@ -290,12 +303,25 @@ export function createCompanion(dependencies: CompanionDependencies): CompanionV
       }
     },
     showResearch(result) {
+      fold.open();
       tabSet.select('research');
       showResearch(result);
     },
     showReading(result) {
+      fold.open();
       tabSet.select('bedtime');
       showReading(result);
+    },
+    openReading() {
+      fold.open();
+      tabSet.select('bedtime');
+      revealAndFocus(bedtimeSubmit, 'center');
+    },
+    revealCameo() {
+      fold.open();
+      tabSet.select('research');
+      const [cameo] = mareSlot.children;
+      revealAndFocus(cameo instanceof HTMLElement ? cameo : heading);
     },
     suggest({ obstacle: suggestedObstacle, interest: suggestedInterest }) {
       if (suggestedObstacle) {

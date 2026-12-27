@@ -8,7 +8,7 @@ export function mareCameoCard(cameo: MareCameo, onDismiss: () => void): HTMLElem
   setTrustedSvg(portrait, renderMarePortraitSvg());
   return el(
     'aside',
-    { class: 'mare-cameo', 'aria-label': 'Chief Safety Mare interruption' },
+    { class: 'mare-cameo', 'aria-label': 'Chief Safety Mare interruption', tabindex: -1 },
     portrait,
     el(
       'div',

@@ -1,6 +1,6 @@
 import type { SleepCauseCategory, SleepCheckInResponse, SleepReport } from '../../domain/types.ts';
 import { api } from '../api.ts';
-import { el, field, runOnce, scrollToElement, statusLine } from '../dom.ts';
+import { createFold, el, field, runOnce, scrollToElement, statusLine } from '../dom.ts';
 import {
   CAUSE_LABELS,
   formatDuration,
@@ -45,6 +45,8 @@ function storedValues(report: SleepReport | undefined): CheckInValues {
     helpfulNote: report.helpfulNote,
   };
 }
+
+const NOTE_FIELDS = ['aiUsageNote', 'interruptionNote', 'helpfulNote'] as const;
 
 /**
  * What the check-in form should show: the stored report for the selected date, overlaid with the
@@ -111,7 +113,8 @@ interface CheckInDependencies {
 }
 
 export interface CheckInView extends View {
-  edit(report: SleepReport): void;
+  /** Loads a logged night into the form, unfolding the notes when one is about to be added. */
+  edit(report: SleepReport, options?: { openNotes?: boolean }): void;
 }
 
 function isCause(value: string): value is SleepCauseCategory {
@@ -131,10 +134,11 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
   const aiUsageNote = el('textarea', { rows: 2, maxlength: 500 });
   const interruptionNote = el('textarea', { rows: 2, maxlength: 500 });
   const helpfulNote = el('textarea', { rows: 2, maxlength: 500 });
+  const notesSummary = el('summary', {}, 'Add notes (optional)');
   const notes = el(
     'details',
     { class: 'notes' },
-    el('summary', {}, 'Add notes (optional)'),
+    notesSummary,
     field('AI use last night', aiUsageNote).element,
     field('Interruptions', interruptionNote).element,
     field('What helped', helpfulNote).element,
@@ -200,17 +204,15 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
   );
   const title = el('h2', { tabindex: -1 }, 'Sleep check-in');
   // At night the form folds away, so bedtime does not open on a wall of fields.
-  const foldSummary = el('summary', { hidden: true }, 'Log a morning check-in');
-  const fold = el('details', { class: 'check-in-fold', open: true }, foldSummary, title, form);
-  const element = el('section', { class: 'card check-in-card' }, fold);
+  const fold = createFold('Log a morning check-in', 'check-in-fold', title, form);
+  const element = el('section', { class: 'card check-in-card' }, fold.element);
 
   let model: ViewModel | null = null;
   const drafts = createCheckInDrafts((localDate) =>
     model ? reportFor(model, localDate) : undefined,
   );
-  /** The night whose notes decided whether the notes section is open. */
+  /** The logged night the notes section was last folded for. */
   let notesShownFor: string | null = null;
-  let renderedNightMode: boolean | null = null;
 
   function setValue(control: HTMLInputElement | HTMLTextAreaElement, value: string): void {
     // Rewriting an unchanged value would move the caret while the user types.
@@ -236,10 +238,16 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
       ? `${formatLocalDate(existing.localDate)} is already logged (${formatDuration(existing.durationMinutes)}). Saving updates that night.`
       : '';
     submit.textContent = existing ? 'Update this night' : 'Log this night';
+    const stored = storedValues(existing ?? undefined);
+    const savedNotes = NOTE_FIELDS.filter((name) => stored[name]).length;
+    notesSummary.textContent = savedNotes
+      ? `Add notes (${savedNotes} saved)`
+      : 'Add notes (optional)';
     const shownFor = existing ? existing.localDate : null;
     if (shownFor !== notesShownFor) {
       notesShownFor = shownFor;
-      notes.open = Boolean(values.aiUsageNote || values.interruptionNote || values.helpfulNote);
+      // Saved notes stay folded; unsaved typing must stay in sight.
+      notes.open = NOTE_FIELDS.some((name) => values[name] !== stored[name]);
     }
   }
 
@@ -341,19 +349,17 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
       model = next;
       wakeDate.max = next.dashboard.todayLocalDate;
       drafts.followToday(next.dashboard.todayLocalDate);
-      if (renderedNightMode !== next.nightMode) {
-        renderedNightMode = next.nightMode;
-        foldSummary.hidden = !next.nightMode;
-        fold.open = !next.nightMode;
-      }
+      fold.follow(next.nightMode);
       showDraft();
     },
-    edit(report) {
+    edit(report, { openNotes = false } = {}) {
       status.clear();
       drafts.select(report.localDate);
       showDraft();
-      notes.open = Boolean(report.aiUsageNote || report.interruptionNote || report.helpfulNote);
-      fold.open = true;
+      if (openNotes) {
+        notes.open = true;
+      }
+      fold.open();
       scrollToElement(element);
       title.focus({ preventScroll: true });
     },

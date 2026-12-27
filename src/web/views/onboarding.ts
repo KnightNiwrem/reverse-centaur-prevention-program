@@ -3,10 +3,12 @@ import { ApiError, api } from '../api.ts';
 import { button, el, field, runOnce, scrollToElement, statusLine } from '../dom.ts';
 import { isValidTimeZone, parseDurationMinutes } from '../format.ts';
 import type { DisplayPreferences, View, ViewModel } from '../view.ts';
+import { centaurComparisonFigures } from './centaur-comparison.ts';
 
 interface SettingsDependencies {
   currentPreferences(): DisplayPreferences;
   onSaved(): Promise<void>;
+  startDemoTour(): void;
 }
 
 export interface SettingsView extends View {
@@ -23,7 +25,7 @@ const COMMON_TRIGGERS = [
   'Stress or worry',
 ];
 
-/** Onboarding on the first visit, and the same form as settings afterwards. */
+/** A welcome on the first visit, then the onboarding form, which doubles as settings afterwards. */
 export function createSettingsView(dependencies: SettingsDependencies): SettingsView {
   const displayName = el('input', { type: 'text', maxlength: 60, autocomplete: 'nickname' });
   const timezone = el('input', { type: 'text', list: 'timezone-options', autocomplete: 'off' });
@@ -87,7 +89,59 @@ export function createSettingsView(dependencies: SettingsDependencies): Settings
     el('div', { class: 'actions' }, submit, cancel),
     status.element,
   );
-  const element = el('section', { class: 'card settings-card', hidden: true }, title, intro, form);
+  const formCard = el('section', { class: 'card settings-card', hidden: true }, title, intro, form);
+  const welcomePortraits = el('div', { class: 'comparison' });
+  const welcomeCard = el(
+    'section',
+    { class: 'card welcome-card', 'aria-labelledby': 'welcome-hook', hidden: true },
+    welcomePortraits,
+    el(
+      'div',
+      {},
+      el(
+        'h2',
+        { id: 'welcome-hook' },
+        'Sleep well and become a centaur. Let AI run your nights and become a reverse centaur.',
+      ),
+      el(
+        'div',
+        { class: 'actions' },
+        button('Watch the 90-second tour', () => dependencies.startDemoTour(), {
+          class: 'button button-primary',
+        }),
+        button('Set up my stable', () => open()),
+      ),
+    ),
+  );
+  const element = el('div', {}, welcomeCard, formCard);
+  /** The lighting the welcome portraits were drawn for, or `null` when they are not on the page. */
+  let welcomeNightMode: boolean | null = null;
+
+  /** A first visit shows the welcome; the form appears only when asked for. */
+  function showCards(): void {
+    const onboarded = model?.dashboard.profile.onboarded ?? false;
+    const welcoming = model !== null && !onboarded && !openedByUser;
+    const nightMode = welcoming ? (model?.nightMode ?? false) : null;
+    if (nightMode !== welcomeNightMode) {
+      welcomeNightMode = nightMode;
+      welcomePortraits.replaceChildren(
+        ...(nightMode === null ? [] : centaurComparisonFigures(nightMode)),
+      );
+    }
+    welcomeCard.hidden = !welcoming;
+    formCard.hidden = !openedByUser;
+  }
+
+  function open(): void {
+    openedByUser = true;
+    // Edits abandoned with "Close" must not reappear.
+    if (!dirty && model) {
+      fill(model.dashboard.profile);
+    }
+    showCards();
+    scrollToElement(formCard);
+    title.focus({ preventScroll: true });
+  }
 
   function fill(profile: UserProfile): void {
     const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -121,7 +175,7 @@ export function createSettingsView(dependencies: SettingsDependencies): Settings
     for (const entry of Object.values(fields)) {
       entry.setError(null);
     }
-    element.hidden = model?.dashboard.profile.onboarded ?? false;
+    showCards();
   }
 
   /** Returns the sleep goal in minutes when every field is valid, otherwise marks the errors. */
@@ -201,20 +255,11 @@ export function createSettingsView(dependencies: SettingsDependencies): Settings
         : 'Set a sleep goal so the stablekeeper knows what a good night looks like for you.';
       submit.textContent = profile.onboarded ? 'Save settings' : 'Open my stable';
       cancel.hidden = !profile.onboarded;
-      element.hidden = profile.onboarded && !openedByUser;
+      showCards();
       if (!dirty) {
         fill(profile);
       }
     },
-    open() {
-      openedByUser = true;
-      // Edits abandoned with "Close" must not reappear.
-      if (!dirty && model) {
-        fill(model.dashboard.profile);
-      }
-      element.hidden = false;
-      scrollToElement(element);
-      title.focus({ preventScroll: true });
-    },
+    open,
   };
 }

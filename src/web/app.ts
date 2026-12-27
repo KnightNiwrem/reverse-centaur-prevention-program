@@ -23,6 +23,7 @@ import { createCoachView } from './views/coach.ts';
 import { createCompanion } from './views/companion.ts';
 import { createDemoBar } from './views/demo-bar.ts';
 import { createIdeaInbox } from './views/idea-inbox.ts';
+import { createLullabyCard } from './views/lullaby-card.ts';
 import { createLullabyOverlay } from './views/lullaby-overlay.ts';
 import { createMemoryPrivacyView } from './views/memory-privacy.ts';
 import { createSettingsView } from './views/onboarding.ts';
@@ -31,6 +32,12 @@ import { createTopBar } from './views/top-bar.ts';
 
 const CLOCK_CHECK_INTERVAL_MS = 60_000;
 const WIDE_LAYOUT_QUERY = '(min-width: 960px)';
+/** Matches the phone breakpoint in `styles.css`. */
+const COMPACT_LAYOUT_QUERY = '(max-width: 639px)';
+/** Skip-link target, also named in `index.html`. */
+const MAIN_CONTENT_ID = 'main-content';
+/** Space kept between the sticky stale-page banner and whatever is scrolled to. */
+const BANNER_CLEARANCE_PX = 16;
 
 /** Keeps server-owned fields such as `id` and `onboarded` out of profile updates. */
 function profileInput(profile: UserProfile, preferences: DisplayPreferences): ProfileUpdateInput {
@@ -71,17 +78,15 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   /** Set once an idea is parked, the coach says goodnight or a lullaby starts after dark. */
   let closedTonight = false;
   let latestRefresh = 0;
-  /** The card holding the current demo beat's coach reply or reading. */
-  let highlighted: HTMLElement | null = null;
   let preferenceSaves = Promise.resolve();
   const pageStatus = statusLine();
   const staleStatus = statusLine();
   const staleBanner = el(
     'div',
     { class: 'stale-banner', role: 'alert', hidden: true },
-    el('p', {}, 'Your active profile or demo state changed in another view. Refresh to continue.'),
+    el('p', {}, 'This page is out of date. Refresh to continue.'),
     button('Refresh view', (trigger) => void runOnce(trigger, staleStatus, refresh), {
-      class: 'button button-primary',
+      class: 'button button-primary stale-refresh',
     }),
     staleStatus.element,
   );
@@ -116,6 +121,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
       reports,
       preferences,
       nightMode,
+      compactLayout: compactLayout.matches,
       distressed:
         isDistressed(recentReports[0], latestFeedback) || isAcuteCrisis(dashboard.coachHistory),
       quietClosure: lullaby.active || (closedTonight && nightMode),
@@ -310,8 +316,26 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     if (coachResult) {
       cards.coach.showReply(coachResult);
     }
-    highlighted = researchResult || bedtimeResult ? cards.companion.element : cards.coach.element;
     await loadFullHistory();
+  }
+
+  /** Brings what the current demo beat is about into view. */
+  function showHighlight(): void {
+    switch (dashboard.demoStep) {
+      case 5:
+        cards.ideaInbox.revealInbox();
+        break;
+      case 7:
+        cards.companion.revealCameo();
+        break;
+      default:
+        cards.coach.revealLatestReply();
+    }
+  }
+
+  function startDemoTour(): void {
+    demoBar.goToStep(1);
+    scrollToElement(demoBar.element);
   }
 
   async function onDemoExit(restored: DashboardState): Promise<void> {
@@ -334,7 +358,9 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   /** The cards showing one profile's data. They are rebuilt when that profile changes. */
   function createCards() {
     const checkIn = createCheckInView({ onSaved: onCheckInSaved });
-    const hero = createAvatarHero({ editReport: (report) => checkIn.edit(report) });
+    const hero = createAvatarHero({
+      editReport: (report) => checkIn.edit(report, { openNotes: true }),
+    });
     const history = createSleepHistory({
       editReport: (report) => checkIn.edit(report),
       async onDeleted() {
@@ -344,6 +370,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     });
     const settings = createSettingsView({
       currentPreferences,
+      startDemoTour,
       async onSaved() {
         chosenPreferences = null;
         await refresh();
@@ -354,17 +381,33 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     const ideaInbox = createIdeaInbox({ onCaptured: closeTonight, onChanged: refresh });
     const coach = createCoachView({ onReply: onCoachReply, openLullaby: () => lullaby.open() });
     const companion = createCompanion({ openLullaby: () => lullaby.open() });
+    const lullabyCard = createLullabyCard({
+      openLullaby: () => lullaby.open(),
+      readSomething: () => companion.openReading(),
+    });
     const views: View[] = [
       settings,
       hero,
       checkIn,
       coach,
+      lullabyCard,
       ideaInbox,
       companion,
       history,
       memoryPrivacy,
     ];
-    return { views, settings, hero, checkIn, coach, ideaInbox, companion, history, memoryPrivacy };
+    return {
+      views,
+      settings,
+      hero,
+      checkIn,
+      coach,
+      lullabyCard,
+      ideaInbox,
+      companion,
+      history,
+      memoryPrivacy,
+    };
   }
 
   const lullaby = createLullabyOverlay({
@@ -381,56 +424,64 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     onStep: onDemoStep,
     onExit: onDemoExit,
     openLullaby: () => lullaby.open(),
-    showHighlight: () => {
-      if (highlighted) {
-        scrollToElement(highlighted);
-      }
-    },
+    showHighlight,
   });
   const topBar = createTopBar({
     changePreferences,
     openSettings: () => cards.settings.open(),
     openPrivacy: () => cards.memoryPrivacy.open(),
-    startDemoTour: () => {
-      demoBar.goToStep(1);
-      scrollToElement(demoBar.element);
-    },
+    startDemoTour,
   });
+  const wideLayout = window.matchMedia(WIDE_LAYOUT_QUERY);
+  const compactLayout = window.matchMedia(COMPACT_LAYOUT_QUERY);
   let cards = createCards();
   const primaryColumn = el('div', { class: 'column' });
   const actionColumn = el('div', { class: 'column' });
-  const main = el('main', {});
+  /** The second row on wide screens, whose cards flow into two columns of similar height. */
+  const lowerRow = el('div', { class: 'card-columns' });
+  const main = el('main', { id: MAIN_CONTENT_ID, tabindex: -1 });
   const privacySlot = el('div', {});
-  const wideLayout = window.matchMedia(WIDE_LAYOUT_QUERY);
 
-  /**
-   * At night the closure-first cards lead and the check-in comes last. History sits under the
-   * avatar when there are two columns, and last when there is one, so reading and focus order
-   * always match what is on screen.
-   */
+  /** Where each card goes. Reading and focus order always match what is on screen. */
+  function cardPlaces(nightMode: boolean): Array<[HTMLElement, View[]]> {
+    const { hero, checkIn, coach, lullabyCard, ideaInbox, companion, history } = cards;
+    // At night the coach leads and the morning check-in waits at the end.
+    const lead = nightMode ? [coach, lullabyCard] : [checkIn, coach];
+    const rest = nightMode
+      ? [ideaInbox, checkIn, companion, history]
+      : [ideaInbox, history, companion];
+    const singleColumn = nightMode
+      ? [...lead, ideaInbox, companion, checkIn, history]
+      : [...lead, ideaInbox, companion, history];
+    return wideLayout.matches
+      ? [
+          [primaryColumn, [hero]],
+          [actionColumn, lead],
+          [lowerRow, rest],
+        ]
+      : [
+          [primaryColumn, [hero]],
+          [actionColumn, singleColumn],
+          [lowerRow, []],
+        ];
+  }
+
   function arrangeCards(nightMode: boolean): void {
-    const { hero, checkIn, coach, ideaInbox, companion, history } = cards;
-    const windDown = [coach, ideaInbox, companion];
-    const actions = (nightMode ? [...windDown, checkIn] : [checkIn, ...windDown]).map(
-      (view) => view.element,
-    );
-    const primary = [hero.element];
-    (wideLayout.matches ? primary : actions).push(history.element);
-    for (const [column, wanted] of [
-      [primaryColumn, primary],
-      [actionColumn, actions],
-    ] as const) {
+    const focused = document.activeElement;
+    let moved = false;
+    for (const [container, views] of cardPlaces(nightMode)) {
+      const wanted = views.map((view) => view.element);
       const inPlace =
-        column.children.length === wanted.length &&
-        wanted.every((card, index) => column.children[index] === card);
+        container.children.length === wanted.length &&
+        wanted.every((card, index) => container.children[index] === card);
       if (!inPlace) {
-        const focused = document.activeElement;
-        column.replaceChildren(...wanted);
-        // Moving a card drops focus from inside it.
-        if (focused instanceof HTMLElement && focused.isConnected) {
-          focused.focus({ preventScroll: true });
-        }
+        container.replaceChildren(...wanted);
+        moved = true;
       }
+    }
+    // Moving a card drops focus from inside it.
+    if (moved && focused instanceof HTMLElement && focused.isConnected) {
+      focused.focus({ preventScroll: true });
     }
   }
 
@@ -439,6 +490,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     main.replaceChildren(
       cards.settings.element,
       el('div', { class: 'layout' }, primaryColumn, actionColumn),
+      lowerRow,
     );
     privacySlot.replaceChildren(cards.memoryPrivacy.element);
   }
@@ -463,6 +515,14 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   }
 
   wideLayout.addEventListener('change', () => arrangeCards(viewModel().nightMode));
+  compactLayout.addEventListener('change', render);
+  // Focused and scrolled-to content must not end up underneath the sticky banner.
+  new ResizeObserver(() => {
+    const height = staleBanner.offsetHeight;
+    document.documentElement.style.scrollPaddingBlockStart = height
+      ? `${height + BANNER_CLEARANCE_PX}px`
+      : '';
+  }).observe(staleBanner);
   bindDisplayedProfile();
   api.onProfileChanged(showStaleProfile);
   root.replaceChildren(
@@ -511,7 +571,7 @@ async function boot(root: HTMLElement): Promise<void> {
     root.replaceChildren(
       el(
         'main',
-        { class: 'card boot-error', role: 'alert' },
+        { id: MAIN_CONTENT_ID, class: 'card boot-error', role: 'alert', tabindex: -1 },
         el('h1', {}, 'The stable door is stuck'),
         el('p', {}, error.message),
         button('Try again', () => void boot(root)),

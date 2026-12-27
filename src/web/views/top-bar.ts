@@ -1,6 +1,5 @@
-import type { ConnectorSourceMode, NightModePreference } from '../../domain/types.ts';
+import type { NightModePreference } from '../../domain/types.ts';
 import { button, el } from '../dom.ts';
-import { SOURCE_MODE_LABELS } from '../format.ts';
 import type { DisplayPreferences, View } from '../view.ts';
 
 interface TopBarActions {
@@ -16,13 +15,6 @@ const THEME_OPTIONS: ReadonlyArray<{ value: NightModePreference; label: string }
   { value: 'night', label: 'Night' },
 ];
 
-const CONNECTOR_BADGES: Record<ConnectorSourceMode, string> = {
-  sprites_gateway: 'Exa gateway',
-  direct_api: 'Exa direct',
-  fallback_offline: 'Offline',
-  demo_scripted: 'Scripted demo',
-};
-
 export function createTopBar(actions: TopBarActions): View {
   const themeInputs = THEME_OPTIONS.map(({ value, label }) => {
     const input = el('input', { type: 'radio', name: 'theme', value });
@@ -37,7 +29,41 @@ export function createTopBar(actions: TopBarActions): View {
       }),
     { class: 'button button-quiet', 'aria-pressed': 'false' },
   );
-  const connectorBadge = el('span', { class: 'badge secondary' });
+  const moreSummary = el('summary', { class: 'button button-quiet', hidden: true }, 'More');
+  /** Settings and dialogs return focus to the menu's summary once the menu has closed. */
+  function closeMenu(): void {
+    if (!moreSummary.hidden && moreMenu.open) {
+      moreSummary.focus();
+      moreMenu.open = false;
+    }
+  }
+  const menuButton = (label: string, open: () => void) =>
+    button(
+      label,
+      () => {
+        closeMenu();
+        open();
+      },
+      { class: 'button button-quiet' },
+    );
+  // On wide screens the menu stays open and its buttons simply sit in the bar.
+  const moreMenu = el(
+    'details',
+    { class: 'more-menu', open: true },
+    moreSummary,
+    el(
+      'div',
+      { class: 'more-menu-panel' },
+      sweaterToggle,
+      menuButton('Settings', () => actions.openSettings()),
+      menuButton('Privacy & data', () => actions.openPrivacy()),
+    ),
+  );
+  moreMenu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      closeMenu();
+    }
+  });
 
   const element = el(
     'header',
@@ -61,20 +87,25 @@ export function createTopBar(actions: TopBarActions): View {
         el('legend', { class: 'visually-hidden' }, 'Day or night mode'),
         ...themeInputs.map(({ option }) => option),
       ),
-      sweaterToggle,
       button('Demo tour', () => actions.startDemoTour(), { class: 'button button-quiet' }),
-      button('Settings', () => actions.openSettings(), { class: 'button button-quiet' }),
-      button('Privacy & data', () => actions.openPrivacy(), { class: 'button button-quiet' }),
-      connectorBadge,
+      moreMenu,
     ),
   );
+  let renderedCompact: boolean | null = null;
 
   return {
     element,
-    render({ dashboard, preferences, distressed }) {
+    render({ preferences, distressed, nightMode, compactLayout }) {
       for (const { input } of themeInputs) {
         input.checked = input.value === preferences.nightModeOverride;
       }
+      if (renderedCompact !== compactLayout) {
+        renderedCompact = compactLayout;
+        moreSummary.hidden = !compactLayout;
+        moreMenu.open = !compactLayout;
+      }
+      // The sweater trim is a daytime decoration.
+      sweaterToggle.hidden = nightMode;
       sweaterToggle.setAttribute('aria-pressed', String(preferences.festiveSweater));
       // Without a cue, a pressed toggle with no visible sweater looks broken.
       const sweaterPaused = distressed && preferences.festiveSweater;
@@ -83,10 +114,6 @@ export function createTopBar(actions: TopBarActions): View {
         ? 'Festive flair pauses on tough nights. Your choice is saved.'
         : '';
       sweaterToggle.dataset.paused = String(sweaterPaused);
-      const { mode, detail } = dashboard.connectors.exa;
-      connectorBadge.textContent = CONNECTOR_BADGES[mode];
-      connectorBadge.dataset.mode = mode;
-      connectorBadge.title = `${SOURCE_MODE_LABELS[mode]}: ${detail}`;
     },
   };
 }

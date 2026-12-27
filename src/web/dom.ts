@@ -51,11 +51,45 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export function scrollToElement(element: Element): void {
-  element.scrollIntoView({
-    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    block: 'nearest',
-  });
+export function scrollToElement(element: Element, block: ScrollLogicalPosition = 'nearest'): void {
+  element.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block });
+}
+
+/** Brings `target`, which must be focusable, into view and moves focus to it. */
+export function revealAndFocus(target: HTMLElement, block: ScrollLogicalPosition = 'start'): void {
+  scrollToElement(target, block);
+  target.focus({ preventScroll: true });
+}
+
+export interface Fold {
+  element: HTMLDetailsElement;
+  /**
+   * Folds or unfolds when `folded` changes; otherwise the reader's own choice stands.
+   * `keepOpen` leaves content that is in use on screen when it starts to fold.
+   */
+  follow(folded: boolean, keepOpen?: boolean): void;
+  open(): void;
+}
+
+/** Content that goes behind a one-line summary at night or on narrow screens. */
+export function createFold(summaryText: string, className: string, ...content: Node[]): Fold {
+  const summary = el('summary', { hidden: true }, summaryText);
+  const element = el('details', { class: `fold ${className}`, open: true }, summary, ...content);
+  let folded: boolean | null = null;
+  return {
+    element,
+    follow(nextFolded, keepOpen = false) {
+      if (folded === nextFolded) {
+        return;
+      }
+      folded = nextFolded;
+      summary.hidden = !nextFolded;
+      element.open = !nextFolded || keepOpen;
+    },
+    open() {
+      element.open = true;
+    },
+  };
 }
 
 export interface StatusLine {
@@ -120,7 +154,8 @@ const busyTriggers = new WeakSet<HTMLButtonElement>();
 
 /**
  * Runs a server action once per trigger at a time, so double clicks cannot send it twice.
- * Server errors are shown in `status`; returns whether the action succeeded.
+ * Server errors are shown in `status`, except an out-of-date profile, which the page-wide banner
+ * reports. Returns whether the action succeeded.
  */
 export async function runOnce(
   trigger: HTMLButtonElement,
@@ -141,6 +176,10 @@ export async function runOnce(
     if (!(error instanceof ApiError)) {
       status.show('Something went wrong on this page. Reload and try again.', 'error');
       throw error;
+    }
+    if (error.code === 'profile_changed') {
+      status.clear();
+      return false;
     }
     const details = Object.values(error.fieldErrors).join(' ');
     status.show(details ? `${error.message} ${details}` : error.message, 'error');

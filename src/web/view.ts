@@ -22,6 +22,8 @@ export interface ViewModel {
   reports: SleepReport[];
   preferences: DisplayPreferences;
   nightMode: boolean;
+  /** A phone-width screen, where secondary content folds away. */
+  compactLayout: boolean;
   distressed: boolean;
   /** A lullaby is running, or tonight has already been closed. */
   quietClosure: boolean;

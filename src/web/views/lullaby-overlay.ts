@@ -7,7 +7,6 @@ export const LULLABY_VOLUME = { initial: 0.35, max: 0.6 };
 const SLEEP_TIMER_SECONDS = 90;
 const FADE_OUT_SECONDS = 4;
 const TICK_MS = 100;
-const VERSE_DELAY_SECONDS = 2.5;
 /** Only audio served by this app is played: generated narration, or the demo's recording. */
 const GENERATED_AUDIO_PREFIX = '/api/audio/';
 const DEMO_AUDIO_PATH = '/demo-lullaby.mp3';
@@ -116,6 +115,14 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
 
   const stopButton = () => button('Stop & close', close, { class: 'button lullaby-stop' });
 
+  /** The words scroll above controls that stay put, however short the screen. */
+  function playingLayout(stage: HTMLElement[], controls: HTMLElement): HTMLElement[] {
+    return [
+      el('div', { class: 'lullaby-scroll' }, el('div', { class: 'lullaby-stage' }, ...stage)),
+      controls,
+    ];
+  }
+
   function showPhase(
     phase: 'consent' | 'failed' | 'playing' | 'settled',
     ...children: HTMLElement[]
@@ -165,13 +172,27 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
       });
     }
     const title = el('h2', { tabindex: -1 }, 'No lullaby yet');
+    const narrationFailed = error.code.startsWith('speechify_');
     showPhase(
       'failed',
       el(
         'div',
         { class: 'lullaby-consent' },
         title,
-        el('p', { role: 'alert' }, error.message),
+        el(
+          'p',
+          { role: 'alert' },
+          narrationFailed
+            ? 'Voice narration isn’t available right now — you can still unwind in quiet text mode.'
+            : error.message,
+        ),
+        narrationFailed &&
+          el(
+            'details',
+            { class: 'hint' },
+            el('summary', {}, 'What happened'),
+            el('p', {}, error.message),
+          ),
         el(
           'div',
           { class: 'actions' },
@@ -187,7 +208,10 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
     session += 1;
     const thisSession = session;
     const waiting = el('p', { role: 'status' }, 'Dimming the lantern…');
-    showPhase('playing', waiting, stopButton());
+    showPhase(
+      'playing',
+      ...playingLayout([waiting], el('div', { class: 'lullaby-controls' }, stopButton())),
+    );
     let lullaby: LullabyResult;
     try {
       lullaby = await api.requestLullaby({ includeAudio, timerSeconds: SLEEP_TIMER_SECONDS });
@@ -224,22 +248,31 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
   function play(lullaby: LullabyResult, includeAudio: boolean): void {
     const portrait = el('div', { class: 'lantern' });
     setTrustedSvg(portrait, LANTERN_SVG);
-    const title = el('h2', { tabindex: -1 }, lullaby.title);
+    // "Operation Lullaby: Tuck In the Subagents" reads as a small series name over a song title.
+    const [series, songTitle] = lullaby.title.includes(': ')
+      ? lullaby.title.split(': ', 2)
+      : [null, lullaby.title];
+    const title = el('h2', { tabindex: -1 }, songTitle);
     const countdown = el('p', { class: 'timer-pill' });
     const notice = el('p', { class: 'lullaby-fine', role: 'status' }, lullaby.fallbackNotice ?? '');
-    const verses = [lullaby.introLine, ...lullaby.verses, lullaby.closingLine].map(
-      (text, index) => {
-        const verse = el('p', { class: 'lullaby-verse' }, text);
-        verse.style.animationDelay = `${index * VERSE_DELAY_SECONDS}s`;
-        return verse;
-      },
+    const verses = [...lullaby.verses, lullaby.closingLine].map((text) =>
+      el('p', { class: 'lullaby-verse' }, text),
     );
     const controls = el('div', { class: 'lullaby-controls' }, countdown, stopButton());
     showPhase(
       'playing',
-      el('div', { class: 'lullaby-stage' }, portrait, title, ...verses, notice),
-      el('p', { class: 'lullaby-fine' }, lullaby.rightsNote),
-      controls,
+      ...playingLayout(
+        [
+          portrait,
+          ...(series ? [el('p', { class: 'eyebrow' }, series)] : []),
+          title,
+          el('p', { class: 'lullaby-verse lullaby-intro' }, lullaby.introLine),
+          ...verses,
+          notice,
+          el('p', { class: 'lullaby-fine' }, lullaby.rightsNote),
+        ],
+        controls,
+      ),
     );
     title.focus();
 

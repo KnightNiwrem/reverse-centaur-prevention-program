@@ -89,10 +89,10 @@ function seedNights(db: SleepDatabase, profileId: string, step: DemoStepNumber) 
     night(21, 'insomnia');
     return;
   }
-  if (step > 6) return;
   for (let day = 20; day <= 21; day++) night(day, 'rested');
   if (step >= 2) for (let day = 22; day <= 25; day++) night(day, 'ai_rabbit_hole');
-  if (step === 5) for (let day = 26; day <= 29; day++) night(day, 'rested');
+  // From step 5 the story keeps Pip's recovery, so the finale stars a rested centaur.
+  if (step >= 5) for (let day = 26; day <= 29; day++) night(day, 'rested');
 }
 
 export const demoConnectors: ConnectorStatusSummary = {
@@ -188,6 +188,8 @@ export class DemoController {
         {
           ...db.getOrCreateProfile(profileId),
           displayName: 'Pip',
+          // The Hack-mas sweater shows on good days and visibly pauses on the insomnia beat.
+          festiveSweater: [1, 5, 6].includes(step),
           nightModeOverride: [2, 3, 4, 8].includes(step) ? 'night' : 'day',
         },
         profileId,

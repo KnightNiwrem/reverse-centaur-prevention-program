@@ -67,6 +67,11 @@ function languageModelStatus({
 export function createMemoryPrivacyView(
   dependencies: MemoryPrivacyDependencies,
 ): MemoryPrivacyView {
+  const demoReassurance = el(
+    'p',
+    { class: 'notice', hidden: true },
+    'You’re in the simulated demo. Nothing here touches your personal data.',
+  );
   const policies = el('dl', { class: 'policies' });
   const memoryList = el('ul', { class: 'entry-list' });
   const memoryStatus = statusLine();
@@ -74,12 +79,26 @@ export function createMemoryPrivacyView(
   let dashboard: DashboardState | null = null;
   let memories: AgentMemory[] = [];
   let editingId: string | null = null;
+  let editorContent: HTMLTextAreaElement | null = null;
+  /** The Edit button of each listed memory, so focus can return to it. */
+  const editButtons = new Map<string, HTMLButtonElement>();
+  const memoryHeading = el('h3', { tabindex: -1 }, 'What the stablekeeper remembers');
 
-  function change(trigger: HTMLButtonElement, action: () => Promise<unknown>): void {
+  /** The pressed button is gone once the list redraws, so focus moves to what replaced it. */
+  function focusMemory(id: string | undefined): void {
+    (editButtons.get(id ?? '') ?? memoryHeading).focus();
+  }
+
+  function change(
+    trigger: HTMLButtonElement,
+    action: () => Promise<unknown>,
+    focusAfterwards: () => void,
+  ): void {
     void runOnce(trigger, memoryStatus, async () => {
       await action();
       editingId = null;
       await dependencies.onChanged();
+      focusAfterwards();
     });
   }
 
@@ -87,6 +106,7 @@ export function createMemoryPrivacyView(
     const category = categorySelect(memory.category);
     const content = el('textarea', { rows: 2, maxlength: 500 });
     content.value = memory.content;
+    editorContent = content;
     return el(
       'li',
       { class: 'entry' },
@@ -102,13 +122,18 @@ export function createMemoryPrivacyView(
             return;
           }
           const update = { category: category.value, content: text };
-          change(trigger, () => api.updateMemory(memory.id, update));
+          change(
+            trigger,
+            () => api.updateMemory(memory.id, update),
+            () => focusMemory(memory.id),
+          );
         }),
         button(
           'Cancel',
           () => {
             editingId = null;
             renderMemories();
+            focusMemory(memory.id);
           },
           { class: 'button button-quiet' },
         ),
@@ -117,6 +142,16 @@ export function createMemoryPrivacyView(
   }
 
   function entry(memory: AgentMemory): HTMLElement {
+    const edit = button(
+      'Edit',
+      () => {
+        editingId = memory.id;
+        renderMemories();
+        editorContent?.focus();
+      },
+      { class: 'button button-row', 'aria-label': `Edit memory: ${memory.content}` },
+    );
+    editButtons.set(memory.id, edit);
     return el(
       'li',
       { class: 'entry' },
@@ -125,23 +160,23 @@ export function createMemoryPrivacyView(
       el(
         'div',
         { class: 'actions' },
-        button(
-          'Edit',
-          () => {
-            editingId = memory.id;
-            renderMemories();
-          },
-          { class: 'button button-quiet', 'aria-label': `Edit memory: ${memory.content}` },
-        ),
+        edit,
         button(
           'Delete',
           (trigger) => {
-            if (window.confirm('Delete this memory?')) {
-              change(trigger, () => api.deleteMemory(memory.id));
+            if (!window.confirm('Delete this memory?')) {
+              return;
             }
+            const index = memories.findIndex(({ id }) => id === memory.id);
+            const neighbor = memories[index + 1] ?? memories[index - 1];
+            change(
+              trigger,
+              () => api.deleteMemory(memory.id),
+              () => focusMemory(neighbor?.id),
+            );
           },
           {
-            class: 'button button-quiet button-danger',
+            class: 'button button-row button-danger',
             'aria-label': `Delete memory: ${memory.content}`,
           },
         ),
@@ -150,9 +185,15 @@ export function createMemoryPrivacyView(
   }
 
   function renderMemories(): void {
+    editButtons.clear();
     memoryList.replaceChildren(
       ...(memories.length > 0
-        ? memories.map((memory) => (memory.id === editingId ? editor(memory) : entry(memory)))
+        ? memories.map((memory) => {
+            if (memory.id !== editingId) {
+              return entry(memory);
+            }
+            return editor(memory);
+          })
         : [el('li', { class: 'empty' }, 'Nothing remembered yet.')]),
     );
   }
@@ -176,10 +217,14 @@ export function createMemoryPrivacyView(
     if (!content || !isMemoryCategory(category)) {
       return;
     }
-    change(addSubmit, async () => {
-      await api.createMemory({ category, content });
-      addForm.reset();
-    });
+    change(
+      addSubmit,
+      async () => {
+        await api.createMemory({ category, content });
+        addForm.reset();
+      },
+      () => memoryHeading.focus(),
+    );
   });
 
   const resetConfirmation = el('input', { type: 'checkbox' });
@@ -218,19 +263,34 @@ export function createMemoryPrivacyView(
       heading,
       button('Close', () => element.close(), { class: 'button button-quiet' }),
     ),
-    policies,
-    el('h3', {}, 'What the stablekeeper remembers'),
-    memoryList,
-    memoryStatus.element,
-    addForm,
     el(
-      'section',
-      { class: 'danger-zone' },
-      resetHeading,
-      resetExplanation,
-      el('label', { class: 'checkbox' }, resetConfirmation, resetConfirmationLabel),
-      el('div', { class: 'actions' }, resetButton),
-      resetStatus.element,
+      'div',
+      { class: 'dialog-body' },
+      demoReassurance,
+      el(
+        'ul',
+        { class: 'privacy-summary' },
+        el('li', {}, 'Your data stays in this server’s database, shared by everyone with access.'),
+        el(
+          'li',
+          {},
+          'Coach messages send sleep context to OpenAI. Research sends Exa only topic words.',
+        ),
+      ),
+      el('details', {}, el('summary', {}, 'Data & connector details'), policies),
+      memoryHeading,
+      memoryList,
+      memoryStatus.element,
+      el('details', {}, el('summary', {}, 'Add a memory'), addForm),
+      el(
+        'section',
+        { class: 'danger-zone' },
+        resetHeading,
+        resetExplanation,
+        el('label', { class: 'checkbox' }, resetConfirmation, resetConfirmationLabel),
+        el('div', { class: 'actions' }, resetButton),
+        resetStatus.element,
+      ),
     ),
   );
 
@@ -243,7 +303,9 @@ export function createMemoryPrivacyView(
   }
 
   function renderPolicies({ dashboard }: ViewModel): void {
-    const { privacy, connectors } = dashboard;
+    const { privacy, connectors, demoActive } = dashboard;
+    // The demo never calls them, so "not connected" would read as broken.
+    const unusedInDemo = 'Not used in the scripted tour.';
     const rows = [
       ['Stored', 'Settings, sleep check-ins, ideas, memories and coach conversations.'],
       ['Where', privacy.storageLocation],
@@ -251,10 +313,12 @@ export function createMemoryPrivacyView(
       ['Sent to OpenAI', privacy.outboundLlmPolicy],
       ['Fonts', 'This page requests its typefaces from Google Fonts.'],
       ['Exa connection', `${SOURCE_MODE_LABELS[connectors.exa.mode]}. ${connectors.exa.detail}`],
-      ['OpenAI connection', languageModelStatus(connectors.llm)],
+      ['OpenAI connection', demoActive ? unusedInDemo : languageModelStatus(connectors.llm)],
       [
         'Narration voice',
-        `${connectors.tts.configured ? 'Connected' : 'Not connected'}. ${connectors.tts.detail}`,
+        demoActive
+          ? unusedInDemo
+          : `${connectors.tts.configured ? 'Connected' : 'Not connected'}. ${connectors.tts.detail}`,
       ],
     ];
     policies.replaceChildren(
@@ -266,6 +330,7 @@ export function createMemoryPrivacyView(
     element,
     render(model) {
       dashboard = model.dashboard;
+      demoReassurance.hidden = !dashboard.demoActive;
       renderDangerZone(dashboard.demoActive);
       memories = model.dashboard.memories;
       renderPolicies(model);
@@ -279,6 +344,9 @@ export function createMemoryPrivacyView(
       renderMemories();
       memoryStatus.clear();
       resetStatus.clear();
+      // Consent given before must never leave the reset armed for the next visit.
+      resetConfirmation.checked = false;
+      resetButton.disabled = true;
       element.showModal();
     },
   };

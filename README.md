@@ -15,11 +15,11 @@ Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three **Sprites 
 - **Exa-Backed Sleep Research & Bedtime Companion:** Retrieves reputable clinical and public-health sleep guidance with citations, and calming bedtime reading. Retrieved pages are treated strictly as untrusted data.
 - **Chief Safety Mare Cameos:** Occasional brief satirical appearances by an overly serious fictional equine adviser (always immediately overruled by the Stablekeeper; never blocks research, help, or rest; hard-suppressed during distress, muted mode, or wind-down closure).
 - **Operation Lullaby:** A consented, dark, full-screen wind-down with original verses, optional **Speechify** narration (voice `alec`, cached on disk so replays use no extra characters), 35% default volume, sleep timer, immediate stop, fade-out, and complete text-only support.
-- **Guided 8-Step Demo Tour:** A `"Simulated Demo Data"` showcase of the full arc. It runs entirely on scripted content and a pre-recorded Speechify lullaby, making no OpenAI, Exa or Speechify calls. Each browser session gets its own demo profile, which never reads or changes your personal data and can be reset on its own.
+- **Guided 8-Step Demo Tour:** A `"Simulated Demo Data"` showcase of the full arc, offered on the first visit and from the top bar. It runs entirely on scripted content and a pre-recorded Speechify lullaby, making no OpenAI, Exa or Speechify calls. Each browser session gets its own demo profile, which never reads or changes your personal data and can be reset on its own.
 
 ### When a provider is unavailable
 
-There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the idea inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby shows the error and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
+There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the idea inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby says so plainly, keeps the provider's error under **What happened**, and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
 
 ## Architecture
 

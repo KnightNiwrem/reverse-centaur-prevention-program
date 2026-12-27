@@ -5,9 +5,9 @@ import type {
   DashboardState,
   ProviderConnectionMode,
 } from '../../domain/types.ts';
-import { api, createClientRequestIds } from '../api.ts';
+import { ApiError, api, createClientRequestIds } from '../api.ts';
 import { allowsMareCameo } from '../display-rules.ts';
-import { button, el, runOnce, statusLine } from '../dom.ts';
+import { button, el, revealAndFocus, runOnce, scrollToElement, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
 import { mareCameoCard } from './mare-cameo.ts';
 
@@ -36,6 +36,8 @@ const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
 
 /** The card stays a short exchange, never a chat wall. */
 const VISIBLE_TURNS = 3;
+/** In immediate danger only the message and its answer stay on screen. */
+const VISIBLE_TURNS_IN_CRISIS = 2;
 
 interface CoachDependencies {
   onReply(result: CoachMessageResult): Promise<void>;
@@ -45,6 +47,8 @@ interface CoachDependencies {
 export interface CoachView extends View {
   /** Shows what came with a reply: its notice, its suggested action and any attached reading. */
   showReply(result: CoachMessageResult): void;
+  /** Scrolls to the newest reply, and whatever it offers, and focuses it. */
+  revealLatestReply(): void;
 }
 
 /** Says who wrote the latest reply, or, before there is one, who would write the next. */
@@ -78,22 +82,23 @@ function provenance(
   }
 }
 
-/** Urgent guidance that came with a reply, kept apart from the conversation so it stands out. */
-function safetyAlert({ safetyNotice, providerError }: CoachMessageResult): HTMLElement | null {
-  if (!safetyNotice && !providerError) {
-    return null;
+/** Urgent guidance that came with a reply, kept out of the conversation so it stands alone. */
+function safetyAlert(safetyNotice: string): HTMLElement {
+  return el('p', { class: 'safety-notice', role: 'alert' }, safetyNotice);
+}
+
+function speakerLabel({ role, distressLevel }: CoachTurn): string {
+  if (role === 'user') {
+    return 'You';
   }
-  return el(
-    'div',
-    { class: 'safety-notice', role: 'alert' },
-    safetyNotice && el('p', {}, safetyNotice),
-    providerError && el('p', { class: 'hint' }, providerError),
-  );
+  return distressLevel === 'acute_crisis' ? 'Urgent support' : 'Stablekeeper';
 }
 
 export function createCoachView(dependencies: CoachDependencies): CoachView {
-  const heading = el('h2', {}, 'Stablekeeper coach');
+  const heading = el('h2', { tabindex: -1 }, 'Stablekeeper coach');
   const sourceBadge = el('span', { class: 'badge coach-source' });
+  // Outside the polite list, so the alert is announced once and never re-read with the turns.
+  const safetySlot = el('div', {});
   const turnList = el('ol', { class: 'coach-turns', 'aria-live': 'polite' });
   const input = el('input', {
     type: 'text',
@@ -104,12 +109,20 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
   const send = el('button', { type: 'submit', class: 'button button-primary' }, 'Send');
   const form = el('form', { novalidate: true, class: 'coach-form' }, input, send);
   const status = statusLine();
+  const unavailableHint = el(
+    'p',
+    { class: 'hint', hidden: true },
+    'Check-ins and your Morning Inbox still work while the coach is away.',
+  );
   const scenarioChips = el('div', { class: 'chip-group coach-scenarios' });
   const requestIds = createClientRequestIds();
 
   let model: ViewModel | null = null;
   let latestReply: CoachMessageResult | null = null;
   let dismissedCameoTurnId: string | null = null;
+  /** The reply whose urgent guidance is in the alert slot. */
+  let alertedTurnId: string | null = null;
+  let latestReplyEntry: HTMLElement | null = null;
   /** What the list was last built from, so unrelated renders are not announced again. */
   let renderedState: string | null = null;
   let renderedPeriod: keyof typeof COACH_SCENARIOS | null = null;
@@ -117,14 +130,21 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
   function sendMessage(message: string): void {
     // The send button is the single in-flight guard for typed messages and scenario chips alike.
     void runOnce(send, status, async () => {
+      unavailableHint.hidden = true;
       status.show('The stablekeeper is thinking, briefly…');
       const nightMode = model?.nightMode ?? false;
-      const result = await api.sendCoachMessage({
-        message,
-        mode: nightMode ? 'wind_down' : 'auto',
-        nightMode,
-        clientRequestId: requestIds.idFor(message),
-      });
+      const result = await api
+        .sendCoachMessage({
+          message,
+          mode: nightMode ? 'wind_down' : 'auto',
+          nightMode,
+          clientRequestId: requestIds.idFor(message),
+        })
+        .catch((error: unknown) => {
+          // A rejected message or a stale page says nothing about the coach being away.
+          unavailableHint.hidden = !(error instanceof ApiError && error.status >= 500);
+          throw error;
+        });
       requestIds.rotate();
       if (input.value.trim() === message) {
         input.value = '';
@@ -155,10 +175,6 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
         }),
       );
     }
-    const safety = latestReply?.turn.id === turn.id ? safetyAlert(latestReply) : null;
-    if (safety) {
-      elements.push(safety);
-    }
     // A sleep specialist is the wrong referral when someone is in immediate danger.
     if (turn.recommendProfessionalSupport && turn.distressLevel !== 'acute_crisis') {
       elements.push(
@@ -179,11 +195,25 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     return elements;
   }
 
+  /** Brings newly arrived urgent guidance into view, once per reply. */
+  function showSafetyNotice(latest: CoachTurn | undefined): void {
+    const notice = latestReply?.turn.id === latest?.id ? latestReply?.safetyNotice : null;
+    const turnId = notice && latest ? latest.id : null;
+    if (turnId === alertedTurnId) {
+      return;
+    }
+    alertedTurnId = turnId;
+    safetySlot.replaceChildren(...(notice ? [safetyAlert(notice)] : []));
+    if (notice) {
+      scrollToElement(element, 'start');
+    }
+  }
+
   function turnEntry(turn: CoachTurn, attached: HTMLElement[]): HTMLElement {
     return el(
       'li',
       { class: 'coach-turn', 'data-role': turn.role, 'data-distress': turn.distressLevel },
-      el('p', { class: 'eyebrow' }, turn.role === 'user' ? 'You' : 'Stablekeeper'),
+      el('p', { class: 'eyebrow' }, speakerLabel(turn)),
       el('p', { class: 'coach-content' }, turn.content),
       turn.role === 'assistant' &&
         turn.capturedIdeaId !== null &&
@@ -197,10 +227,10 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
       return;
     }
     const { coachHistory, profile } = model.dashboard;
-    const turns = coachHistory.slice(-VISIBLE_TURNS);
     // Cameos, referrals and offers belong to the newest reply only, so none is ever repeated.
-    const latest = turns.findLast((turn) => turn.role === 'assistant');
+    const latest = coachHistory.findLast((turn) => turn.role === 'assistant');
     const acuteCrisis = latest?.distressLevel === 'acute_crisis';
+    const turns = coachHistory.slice(acuteCrisis ? -VISIBLE_TURNS_IN_CRISIS : -VISIBLE_TURNS);
     const cameoAllowed =
       latest !== undefined &&
       !acuteCrisis &&
@@ -221,6 +251,8 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     const { label, mode } = provenance(latest, model.dashboard);
     sourceBadge.textContent = label;
     sourceBadge.dataset.mode = mode;
+    // Casual prompts have no place beside an emergency.
+    scenarioChips.hidden = acuteCrisis;
 
     const state = JSON.stringify([
       turns.map((turn) => turn.id),
@@ -236,18 +268,27 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     const emptyPrompt = model.nightMode
       ? 'Tell the stablekeeper what is in the way of bed.'
       : 'Ask about last night, your Morning Inbox, or tonight’s wind-down.';
+    latestReplyEntry = null;
+    const entries = turns.map((turn) => {
+      if (turn !== latest) {
+        return turnEntry(turn, []);
+      }
+      latestReplyEntry = turnEntry(turn, extras(turn, cameoAllowed, offerLullaby));
+      latestReplyEntry.setAttribute('tabindex', '-1');
+      return latestReplyEntry;
+    });
     turnList.replaceChildren(
-      ...(turns.length > 0
-        ? turns.map((turn) =>
-            turnEntry(turn, turn === latest ? extras(turn, cameoAllowed, offerLullaby) : []),
-          )
-        : [el('li', { class: 'empty' }, emptyPrompt)]),
+      ...(entries.length > 0 ? entries : [el('li', { class: 'empty' }, emptyPrompt)]),
     );
+    showSafetyNotice(latest);
   }
 
   function showReply(result: CoachMessageResult): void {
     latestReply = result;
-    if (result.fallbackNotice) {
+    if (result.safetyNotice && result.providerError) {
+      // Plain words: the failure matters less than the guidance above it.
+      status.show('The AI coach could not answer just now, so this is built-in safety guidance.');
+    } else if (result.fallbackNotice) {
       status.show(result.fallbackNotice);
     } else if (result.research || result.bedtimeContent) {
       status.show('There is something to read under “Research & bedtime companion”.');
@@ -272,10 +313,12 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
     'section',
     { class: 'card coach-card' },
     el('div', { class: 'card-heading' }, heading, sourceBadge),
+    safetySlot,
     turnList,
     scenarioChips,
     form,
     status.element,
+    unavailableHint,
   );
 
   return {
@@ -287,5 +330,8 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
       renderTurns();
     },
     showReply,
+    revealLatestReply() {
+      revealAndFocus(latestReplyEntry ?? heading, 'center');
+    },
   };
 }

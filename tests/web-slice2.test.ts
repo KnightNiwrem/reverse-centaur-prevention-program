@@ -19,8 +19,11 @@ import { COACH_SCENARIOS, createCoachView } from '../src/web/views/coach.ts';
 import { createDemoBar } from '../src/web/views/demo-bar.ts';
 import { createCompanion } from '../src/web/views/companion.ts';
 import { createIdeaInbox } from '../src/web/views/idea-inbox.ts';
+import { createLullabyCard } from '../src/web/views/lullaby-card.ts';
 import { createLullabyOverlay, LULLABY_VOLUME } from '../src/web/views/lullaby-overlay.ts';
 import { createMemoryPrivacyView } from '../src/web/views/memory-privacy.ts';
+import { createSettingsView } from '../src/web/views/onboarding.ts';
+import { createSleepHistory } from '../src/web/views/sleep-history.ts';
 import { createTopBar } from '../src/web/views/top-bar.ts';
 import {
   FakeElement,
@@ -148,6 +151,7 @@ function model(change: ModelChange = {}): ViewModel {
     reports: [],
     preferences: { nightModeOverride: 'auto', festiveSweater: false },
     nightMode: false,
+    compactLayout: false,
     distressed: false,
     quietClosure: false,
     nightFeedback: null,
@@ -262,6 +266,20 @@ describe('check-in form', () => {
     expect(findButton(view.element, 'Update this night').disabled).toBe(false);
   });
 
+  test('keeps saved notes folded and counted, and opens them to add one', () => {
+    const view = createCheckInView({ onSaved: async () => {} });
+    const saved = night(TODAY, { interruptionNote: '' });
+    view.render(model({ reports: [saved] }));
+    const [notes] = findByClass(view.element, 'notes');
+    expect(notes.open).toBe(false);
+    expect(findAll(notes, 'summary')[0].textContent).toBe('Add notes (2 saved)');
+
+    view.edit(saved);
+    expect(notes.open).toBe(false);
+    view.edit(saved, { openNotes: true });
+    expect(notes.open).toBe(true);
+  });
+
   test('folds away behind a summary at night', () => {
     const view = createCheckInView({ onSaved: async () => {} });
     const fold = findByClass(view.element, 'check-in-fold')[0];
@@ -310,6 +328,131 @@ describe('top bar', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     topBar.render(model({ preferences }));
     expect(toggle.textContent).toBe('Festive sweater');
+    topBar.render(model({ preferences, nightMode: true }));
+    expect(toggle.hidden).toBe(true);
+  });
+
+  test('on a phone, settings and privacy wait in a menu that closes once used', () => {
+    const opened: string[] = [];
+    const topBar = createTopBar({
+      changePreferences: () => {},
+      openSettings: () => opened.push('settings'),
+      openPrivacy: () => opened.push('privacy'),
+      startDemoTour: () => {},
+    });
+    const [menu] = findByClass(topBar.element, 'more-menu');
+    const [summary] = findAll(menu, 'summary');
+    topBar.render(model());
+    expect([menu.open, summary.hidden]).toEqual([true, true]);
+
+    topBar.render(model({ compactLayout: true }));
+    expect([menu.open, summary.hidden]).toEqual([false, false]);
+    menu.open = true;
+    findButton(menu, 'Settings').click();
+    expect(menu.open).toBe(false);
+    expect(opened).toEqual(['settings']);
+  });
+});
+
+describe('first visit', () => {
+  const newcomer = {
+    id: 'local',
+    onboarded: false,
+    displayName: '',
+    timezone: 'UTC',
+    goalMinutes: 480,
+    bedtimeStart: '23:00',
+    bedtimeEnd: '07:00',
+    routineNotes: '',
+    playfulMode: true,
+    commonTriggers: [],
+  };
+
+  test('welcomes with both centaurs, the tour, and a way into the settings form', () => {
+    let tours = 0;
+    const view = createSettingsView({
+      currentPreferences: () => ({ nightModeOverride: 'auto', festiveSweater: false }),
+      onSaved: async () => {},
+      startDemoTour: () => (tours += 1),
+    });
+    view.render(model({ dashboard: { profile: newcomer as never } }));
+    const [welcome] = findByClass(view.element, 'welcome-card');
+    const [settings] = findByClass(view.element, 'settings-card');
+    expect([welcome.hidden, settings.hidden]).toEqual([false, true]);
+    expect(welcome.textContent).toContain(
+      'Sleep well and become a centaur. Let AI run your nights and become a reverse centaur.',
+    );
+    expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(2);
+
+    findButton(welcome, 'Watch the 90-second tour').click();
+    expect(tours).toBe(1);
+    findButton(welcome, 'Set up my stable').click();
+    expect([welcome.hidden, settings.hidden]).toEqual([true, false]);
+    // Removed, not hidden: their SVG ids would clash with the avatar's.
+    expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(0);
+  });
+
+  test('shows neither welcome nor form once onboarded', () => {
+    const view = createSettingsView({
+      currentPreferences: () => ({ nightModeOverride: 'auto', festiveSweater: false }),
+      onSaved: async () => {},
+      startDemoTour: () => {},
+    });
+    view.render(model({ dashboard: { profile: { ...newcomer, onboarded: true } as never } }));
+    expect(findByClass(view.element, 'welcome-card')[0].hidden).toBe(true);
+    expect(findByClass(view.element, 'settings-card')[0].hidden).toBe(true);
+  });
+});
+
+describe('bedtime front door', () => {
+  test('offers Operation Lullaby only at night, and never during an emergency', () => {
+    const chosen: string[] = [];
+    const card = createLullabyCard({
+      openLullaby: () => chosen.push('lullaby'),
+      readSomething: () => chosen.push('reading'),
+    });
+    card.render(model());
+    expect(fake(card.element).hidden).toBe(true);
+    card.render(model({ nightMode: true }));
+    expect(fake(card.element).hidden).toBe(false);
+    findButton(card.element, 'Tuck me in').click();
+    findButton(card.element, 'Read me something').click();
+    expect(chosen).toEqual(['lullaby', 'reading']);
+
+    const crisis = turn('9', { distressLevel: 'acute_crisis' });
+    card.render(model({ nightMode: true, dashboard: { coachHistory: [crisis] } }));
+    expect(fake(card.element).hidden).toBe(true);
+  });
+
+  test('folds research and reading until they are asked for', () => {
+    const companion = createCompanion({ openLullaby: () => {} });
+    companion.render(model({ nightMode: true }));
+    const [fold] = findByClass(companion.element, 'companion-fold');
+    expect(fold.open).toBe(false);
+    companion.openReading();
+    expect(fold.open).toBe(true);
+  });
+
+  test('keeps a half-typed idea in sight as night falls', () => {
+    const inbox = createIdeaInbox({ onCaptured: () => {}, onChanged: async () => {} });
+    const [manual] = findByClass(inbox.element, 'manual-capture');
+    inbox.render(model({ nightMode: true }));
+    expect(manual.open).toBe(false);
+
+    const typed = createIdeaInbox({ onCaptured: () => {}, onChanged: async () => {} });
+    typed.render(model());
+    type(findAll(typed.element, 'input')[0], 'Lantern app');
+    typed.render(model({ nightMode: true }));
+    expect(findByClass(typed.element, 'manual-capture')[0].open).toBe(true);
+  });
+
+  test('lists the latest three nights and folds the earlier ones', () => {
+    const history = createSleepHistory({ editReport: () => {}, onDeleted: async () => {} });
+    const recentReports = ['27', '26', '25', '24', '23'].map((day) => night(`2026-12-${day}`));
+    history.render(model({ dashboard: { recentReports } }));
+    const [latest, earlier] = findAll(history.element, 'ol');
+    expect([latest.children.length, earlier.children.length]).toEqual([3, 2]);
+    expect(fake(history.element).textContent).toContain('Earlier nights (2)');
   });
 });
 
@@ -563,8 +706,11 @@ describe('coach card', () => {
     view.render(model({ dashboard: { coachHistory: [crisis] } }));
     const [alert] = findByClass(view.element, 'safety-notice');
     expect(alert.getAttribute('role')).toBe('alert');
-    expect(alert.textContent).toContain('Call your local emergency number now.');
-    expect(alert.textContent).toContain('OpenAI is unavailable.');
+    // Operator detail stays out of the emergency alert; the status says what failed in plain words.
+    expect(alert.textContent).toBe('Call your local emergency number now.');
+    expect(findByClass(view.element, 'status-line')[0].textContent).toBe(
+      'The AI coach could not answer just now, so this is built-in safety guidance.',
+    );
     expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
     expect(findByClass(view.element, 'support-note')).toHaveLength(0);
     expect(() => findButton(view.element, 'Authorize Operation Lullaby')).toThrow();
@@ -574,6 +720,50 @@ describe('coach card', () => {
     expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(true);
     companion.render(model({ dashboard: { coachHistory: [crisis, turn('10')] } }));
     expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(false);
+  });
+
+  test('in immediate danger the alert stands above a short exchange without casual prompts', () => {
+    const message = turn('8', { role: 'user', distressLevel: 'acute_crisis' });
+    const crisis = turn('9', { distressLevel: 'acute_crisis', sourceMode: 'deterministic_safety' });
+    const history = [turn('7'), message, crisis];
+    const { view } = coachWith([]);
+    view.showReply(reply({ turn: crisis, safetyNotice: 'Call now.' }));
+    view.render(model({ dashboard: { coachHistory: history } }));
+
+    const elements = fake(view.element).descendants();
+    const [alert] = findByClass(view.element, 'safety-notice');
+    const [turns] = findByClass(view.element, 'coach-turns');
+    expect(elements.indexOf(alert)).toBeLessThan(elements.indexOf(turns));
+    expect(turns.descendants()).not.toContain(alert);
+    expect(findByClass(turns, 'eyebrow').map((eyebrow) => eyebrow.textContent)).toEqual([
+      'You',
+      'Urgent support',
+    ]);
+    const [chips] = findByClass(view.element, 'chip-group');
+    expect(chips.hidden).toBe(true);
+
+    view.render(model({ dashboard: { coachHistory: [...history, turn('10')] } }));
+    expect(chips.hidden).toBe(false);
+    expect(findByClass(view.element, 'safety-notice')).toHaveLength(0);
+  });
+
+  test('says what still works only when the coach itself is unavailable', async () => {
+    const answers = [
+      failure(400, 'invalid_request', 'Message is too long.'),
+      failure(503, 'openai_unavailable', 'OpenAI is not configured.'),
+    ];
+    serve(() => answers.shift());
+    const { view } = coachWith([]);
+    const hint = () =>
+      findByClass(view.element, 'hint').find((line) =>
+        line.textContent.startsWith('Check-ins and your Morning Inbox'),
+      );
+    findButton(view.element, 'Review my Morning Inbox').click();
+    await settled();
+    expect(hint()?.hidden).toBe(true);
+    findButton(view.element, 'Review my Morning Inbox').click();
+    await settled();
+    expect(hint()?.hidden).toBe(false);
   });
 
   test('offers daytime scenarios by day and wind-down scenarios at night', async () => {
@@ -720,7 +910,13 @@ describe('Operation Lullaby overlay', () => {
     const alert = findAll(lullaby.view.element, 'p').find(
       (paragraph) => paragraph.getAttribute('role') === 'alert',
     );
-    expect(alert?.textContent).toBe('Speechify narration is not available.');
+    expect(alert?.textContent).toBe(
+      'Voice narration isn’t available right now — you can still unwind in quiet text mode.',
+    );
+    // The provider's own words stay one disclosure away.
+    expect(findAll(lullaby.view.element, 'details')[0].textContent).toContain(
+      'Speechify narration is not available.',
+    );
     expect(lullaby.audio()).toBeUndefined();
     expect(lullaby.text()).not.toContain('Hush, little linter.');
     findButton(lullaby.view.element, 'Continue in quiet text mode').click();
@@ -949,6 +1145,15 @@ describe('profile-bound writes', () => {
     expect(warnings).toBe(1);
   });
 
+  test('a refused write leaves the explaining to the page-wide banner', async () => {
+    serve(() => failure(409, 'profile_changed', 'Your active profile changed.'));
+    const view = createCheckInView({ onSaved: async () => {} });
+    view.render(model({ reports: [night(TODAY)] }));
+    findAll(view.element, 'form')[0].dispatch('submit');
+    await settled();
+    expect(findByClass(view.element, 'status-line')[0].textContent).toBe('');
+  });
+
   test('no warning for a refused write once the page has already moved on', async () => {
     serve(changed);
     let warnings = 0;
@@ -1017,6 +1222,36 @@ describe('memory and privacy dialog', () => {
     await settled();
     expect(sent[0].body).toEqual({ confirm: true, profileId: 'demo:a', profileRevision: 6 });
     expect(resets).toEqual(['demo']);
+  });
+
+  test('never leaves the reset armed once the dialog is closed', () => {
+    const { view } = privacyDialog({});
+    const confirmation = findAll(view.element, 'input').find(
+      (input) => input.getAttribute('type') === 'checkbox',
+    ) as FakeElement;
+    const reset = findButton(view.element, 'Reset All Personal Data');
+    const closings = [
+      () => findButton(view.element, 'Close').click(),
+      // Escape closes a modal dialog without pressing any button.
+      () => fake(view.element).close(),
+    ];
+    for (const close of closings) {
+      view.open();
+      confirmation.checked = true;
+      confirmation.dispatch('change');
+      expect(reset.disabled).toBe(false);
+      close();
+      view.open();
+      expect([confirmation.checked, reset.disabled]).toEqual([false, true]);
+    }
+  });
+
+  test('in the demo, unused connectors are not reported as broken', () => {
+    const { text } = privacyDialog({ demoActive: true });
+    expect(text()).toContain('Nothing here touches your personal data.');
+    expect(text()).toContain('OpenAI connectionNot used in the scripted tour.');
+    expect(text()).toContain('Narration voiceNot used in the scripted tour.');
+    expect(text()).not.toContain('Not connected');
   });
 
   test('outside the demo, it warns that personal data goes, and reports connectors truthfully', () => {

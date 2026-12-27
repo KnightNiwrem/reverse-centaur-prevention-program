@@ -1,37 +1,23 @@
 import type {
-  AvatarStage,
   DashboardState,
   DemoBeatInfo,
   DemoStepNumber,
   DemoStepResponse,
 } from '../../domain/types.ts';
 import { ApiError, api } from '../api.ts';
-import { renderAvatarSvg } from '../avatars.ts';
 import { isAcuteCrisis } from '../display-rules.ts';
-import { button, el, setTrustedSvg, statusLine } from '../dom.ts';
+import { button, el, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
+import { centaurComparisonFigures } from './centaur-comparison.ts';
 
 const DEMO_STEPS: readonly DemoStepNumber[] = [1, 2, 3, 4, 5, 6, 7, 8];
-
-const COMPARISON: ReadonlyArray<{ stage: AvatarStage; title: string; punchline: string }> = [
-  {
-    stage: 'reverse_centaur',
-    title: '3 a.m. AI-Supervised Dev (Reverse Centaur)',
-    punchline: 'Reports to the agents. Has not blinked since the second refactor.',
-  },
-  {
-    stage: 'true_centaur',
-    title: 'Well-Rested Dev (True Centaur)',
-    punchline: 'Holds the reins. The little robot is the one napping.',
-  },
-];
 
 interface DemoBarDependencies {
   /** Puts a freshly loaded demo beat on the page. */
   onStep(response: DemoStepResponse): Promise<void>;
   onExit(dashboard: DashboardState): Promise<void>;
   openLullaby(): void;
-  /** Brings the card holding this beat's coach reply or reading into view. */
+  /** Brings what the current beat is about into view. */
   showHighlight(): void;
 }
 
@@ -78,25 +64,26 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     { class: 'button button-quiet' },
   );
 
-  const controls = el(
-    'div',
-    { class: 'demo-controls' },
-    previous,
-    el('div', { class: 'step-pills' }, ...stepPills),
-    next,
-    exit,
-    dismiss,
-  );
+  // Navigation comes first, so Next keeps its place however long the beat below is.
   const element = el(
     'section',
     { class: 'demo-bar', 'aria-label': 'Simulated demo showcase', hidden: true },
-    el('p', { class: 'demo-badge' }, 'Simulated Demo Data'),
-    heading,
+    el(
+      'div',
+      { class: 'demo-nav' },
+      el('p', { class: 'demo-badge' }, 'Simulated Demo Data'),
+      el('div', { class: 'demo-controls' }, previous, next, exit, dismiss),
+    ),
+    el(
+      'div',
+      { class: 'demo-progress' },
+      heading,
+      el('div', { class: 'step-pills' }, ...stepPills),
+    ),
     caption,
     scenario,
-    comparison,
     offers,
-    controls,
+    comparison,
     status.element,
   );
 
@@ -147,28 +134,10 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
   }
 
   function showComparison(visible: boolean): void {
-    // Removed rather than hidden: hidden SVG definitions would break avatars that share their ids.
     if (!visible) {
       comparison.replaceChildren();
     } else if (comparison.hidden) {
-      comparison.replaceChildren(
-        ...COMPARISON.map(({ stage, title, punchline }) => {
-          const portrait = el('div', { class: 'comparison-portrait' });
-          setTrustedSvg(
-            portrait,
-            renderAvatarSvg(stage, {
-              nightMode: model?.nightMode ?? false,
-              festiveSweater: false,
-            }),
-          );
-          return el(
-            'figure',
-            {},
-            portrait,
-            el('figcaption', {}, el('strong', {}, title), el('span', {}, punchline)),
-          );
-        }),
-      );
+      comparison.replaceChildren(...centaurComparisonFigures(model?.nightMode ?? false));
     }
     comparison.hidden = !visible;
   }

@@ -1,7 +1,7 @@
 import type { SleepReport } from '../../domain/types.ts';
 import { renderAvatarSvg } from '../avatars.ts';
 import { isAcuteCrisis } from '../display-rules.ts';
-import { button, el, scrollToElement, setTrustedSvg } from '../dom.ts';
+import { button, createFold, el, scrollToElement, setTrustedSvg } from '../dom.ts';
 import { formatLocalDate, formatScore, formatScoreChange, STAGE_LABELS } from '../format.ts';
 import { reportFor, type View, type ViewModel } from '../view.ts';
 
@@ -46,6 +46,9 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
     ),
   );
   const feedbackPanel = el('div', { class: 'feedback', 'aria-live': 'polite' });
+  // The score arithmetic is optional reading at night and on a phone.
+  const deltaSlot = el('div', {});
+  const deltaFold = createFold('Last night in detail', 'delta-fold', deltaSlot);
 
   const element = el(
     'section',
@@ -100,15 +103,17 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
       el('p', {}, feedback.factualSummary),
       change && el('p', { class: 'metric' }, change),
     );
+    deltaSlot.replaceChildren(deltaCard);
+    deltaFold.follow(model.nightMode || model.compactLayout);
     // Pause avatar commentary and bedtime tips while an acute safety alert is active.
     if (acuteCrisis) {
-      feedbackPanel.replaceChildren(...earlierNightNotice, deltaCard);
+      feedbackPanel.replaceChildren(...earlierNightNotice, deltaFold.element);
       return;
     }
 
     feedbackPanel.replaceChildren(
       ...earlierNightNotice,
-      deltaCard,
+      deltaFold.element,
       el('blockquote', { class: 'stablekeeper' }, feedback.stablekeeperMessage),
       el('p', { class: 'next-step' }, el('strong', {}, 'Tonight: '), feedback.tonightNextStep),
       ...(feedback.clarificationPrompt
@@ -167,6 +172,7 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
       renderFeedback(model);
     },
     reveal() {
+      deltaFold.open();
       scrollToElement(element);
     },
   };

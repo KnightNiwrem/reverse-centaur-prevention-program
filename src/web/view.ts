@@ -23,7 +23,12 @@ export interface ViewModel {
   preferences: DisplayPreferences;
   nightMode: boolean;
   distressed: boolean;
+  /** A lullaby is running, or tonight has already been closed. */
+  quietClosure: boolean;
+  /** Feedback on the latest logged night, which is what the current avatar reflects. */
   nightFeedback: NightFeedback | null;
+  /** The wake date of an older night that was just edited, to be acknowledged separately. */
+  updatedEarlierDate: string | null;
 }
 
 export interface View {

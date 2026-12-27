@@ -1,4 +1,4 @@
-import type { CheckInFeedback, SleepCauseCategory, SleepReport } from '../../domain/types.ts';
+import type { SleepCauseCategory, SleepCheckInResponse, SleepReport } from '../../domain/types.ts';
 import { api } from '../api.ts';
 import { el, field, runOnce, scrollToElement, statusLine } from '../dom.ts';
 import {
@@ -10,8 +10,104 @@ import {
 } from '../format.ts';
 import { reportFor, type View, type ViewModel } from '../view.ts';
 
+/** The check-in form's controls, as the text each one holds. */
+export interface CheckInValues {
+  hours: string;
+  minutes: string;
+  quality: string;
+  causeCategory: string;
+  aiUsageNote: string;
+  interruptionNote: string;
+  helpfulNote: string;
+}
+
+const BLANK_VALUES: CheckInValues = {
+  hours: '',
+  minutes: '',
+  quality: '',
+  causeCategory: '',
+  aiUsageNote: '',
+  interruptionNote: '',
+  helpfulNote: '',
+};
+
+function storedValues(report: SleepReport | undefined): CheckInValues {
+  if (!report) {
+    return BLANK_VALUES;
+  }
+  return {
+    hours: String(Math.floor(report.durationMinutes / 60)),
+    minutes: String(report.durationMinutes % 60),
+    quality: String(report.quality),
+    causeCategory: report.causeCategory,
+    aiUsageNote: report.aiUsageNote,
+    interruptionNote: report.interruptionNote,
+    helpfulNote: report.helpfulNote,
+  };
+}
+
+/**
+ * What the check-in form should show: the stored report for the selected date, overlaid with the
+ * fields the user has changed. Untouched fields always follow the stored report, so saving an edit
+ * cannot blank a note, and unsaved edits stay with the date they were typed for.
+ */
+export function createCheckInDrafts(findReport: (localDate: string) => SleepReport | undefined) {
+  const editsByDate = new Map<string, Partial<CheckInValues>>();
+  let selectedDate = '';
+  let today = '';
+
+  return {
+    get selectedDate(): string {
+      return selectedDate;
+    },
+    values(): CheckInValues {
+      return { ...storedValues(findReport(selectedDate)), ...editsByDate.get(selectedDate) };
+    },
+    edit(name: keyof CheckInValues, value: string): void {
+      editsByDate.set(selectedDate, { ...editsByDate.get(selectedDate), [name]: value });
+    },
+    /** Switches dates. Returns the date whose unsaved edits were set aside, if any. */
+    select(localDate: string): string | null {
+      if (localDate === selectedDate) {
+        return null;
+      }
+      const previousDate = selectedDate;
+      const edits = editsByDate.get(previousDate);
+      selectedDate = localDate;
+      if (!edits) {
+        return null;
+      }
+      // Moving a new entry to another unlogged date corrects its date, so the typing moves too.
+      if (!findReport(previousDate) && !findReport(localDate) && !editsByDate.has(localDate)) {
+        editsByDate.delete(previousDate);
+        editsByDate.set(localDate, edits);
+        return null;
+      }
+      return previousDate;
+    },
+    /** Follows "today" across midnight, but keeps a date with edits or one picked on purpose. */
+    followToday(nextToday: string): void {
+      if (selectedDate === '' || (selectedDate === today && !editsByDate.has(selectedDate))) {
+        selectedDate = nextToday;
+      }
+      today = nextToday;
+    },
+    /** Drops the edits that were saved; anything typed while the save was in flight stays. */
+    markSaved(localDate: string, submitted: CheckInValues): void {
+      const unsaved = Object.entries(editsByDate.get(localDate) ?? {}).filter(
+        ([name, value]) => value.trim() !== submitted[name as keyof CheckInValues].trim(),
+      );
+      if (unsaved.length === 0) {
+        editsByDate.delete(localDate);
+      } else {
+        editsByDate.set(localDate, Object.fromEntries(unsaved));
+      }
+    },
+  };
+}
+
 interface CheckInDependencies {
-  onSaved(feedback: CheckInFeedback, localDate: string): Promise<void>;
+  onSaved(response: SleepCheckInResponse): Promise<void>;
 }
 
 export interface CheckInView extends View {
@@ -43,6 +139,8 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
     field('Interruptions', interruptionNote).element,
     field('What helped', helpfulNote).element,
   );
+  const textControls = { hours, minutes, aiUsageNote, interruptionNote, helpfulNote };
+  const choiceControls = { quality: qualityInputs, causeCategory: causeInputs };
 
   const dateField = field('Wake date', wakeDate, 'The morning you woke up.');
   const hoursField = field('Hours slept', hours);
@@ -101,48 +199,48 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
     status.element,
   );
   const title = el('h2', { tabindex: -1 }, 'Sleep check-in');
-  const element = el('section', { class: 'card check-in-card' }, title, form);
+  // At night the form folds away, so bedtime does not open on a wall of fields.
+  const foldSummary = el('summary', { hidden: true }, 'Log a morning check-in');
+  const fold = el('details', { class: 'check-in-fold', open: true }, foldSummary, title, form);
+  const element = el('section', { class: 'card check-in-card' }, fold);
 
   let model: ViewModel | null = null;
-  /** Whether the user has entered anything that a refresh or date change must not overwrite. */
-  let dirty = false;
-  /** The wake date whose saved report currently fills the form. */
-  let loadedDate: string | null = null;
+  const drafts = createCheckInDrafts((localDate) =>
+    model ? reportFor(model, localDate) : undefined,
+  );
+  /** The night whose notes decided whether the notes section is open. */
+  let notesShownFor: string | null = null;
+  let renderedNightMode: boolean | null = null;
 
-  function showExistingNight(): void {
-    const existing = model && reportFor(model, wakeDate.value);
+  function setValue(control: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+    // Rewriting an unchanged value would move the caret while the user types.
+    if (control.value !== value) {
+      control.value = value;
+    }
+  }
+
+  function showDraft(): void {
+    const values = drafts.values();
+    setValue(wakeDate, drafts.selectedDate);
+    for (const [name, control] of Object.entries(textControls)) {
+      setValue(control, values[name as keyof typeof textControls]);
+    }
+    for (const [name, inputs] of Object.entries(choiceControls)) {
+      for (const input of inputs) {
+        input.checked = input.value === values[name as keyof typeof choiceControls];
+      }
+    }
+    const existing = model && reportFor(model, drafts.selectedDate);
     existingNightHint.hidden = !existing;
     existingNightHint.textContent = existing
       ? `${formatLocalDate(existing.localDate)} is already logged (${formatDuration(existing.durationMinutes)}). Saving updates that night.`
       : '';
     submit.textContent = existing ? 'Update this night' : 'Log this night';
-  }
-
-  function fill(report: SleepReport): void {
-    loadedDate = report.localDate;
-    wakeDate.value = report.localDate;
-    hours.value = String(Math.floor(report.durationMinutes / 60));
-    minutes.value = String(report.durationMinutes % 60);
-    for (const input of qualityInputs) {
-      input.checked = Number(input.value) === report.quality;
+    const shownFor = existing ? existing.localDate : null;
+    if (shownFor !== notesShownFor) {
+      notesShownFor = shownFor;
+      notes.open = Boolean(values.aiUsageNote || values.interruptionNote || values.helpfulNote);
     }
-    for (const input of causeInputs) {
-      input.checked = input.value === report.causeCategory;
-    }
-    aiUsageNote.value = report.aiUsageNote;
-    interruptionNote.value = report.interruptionNote;
-    helpfulNote.value = report.helpfulNote;
-    notes.open = Boolean(report.aiUsageNote || report.interruptionNote || report.helpfulNote);
-    showExistingNight();
-  }
-
-  function clear(): void {
-    form.reset();
-    notes.open = false;
-    dirty = false;
-    loadedDate = null;
-    wakeDate.value = model?.dashboard.todayLocalDate ?? '';
-    showExistingNight();
   }
 
   function setChoiceError(target: HTMLElement, message: string | null): void {
@@ -153,9 +251,9 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
   /** Returns the request body when every field is valid, otherwise marks the errors. */
   function readInput() {
     const today = model?.dashboard.todayLocalDate ?? '';
-    const durationMinutes = parseDurationMinutes(hours.value, minutes.value);
-    const quality = qualityInputs.find((input) => input.checked)?.value;
-    const cause = causeInputs.find((input) => input.checked)?.value;
+    const values = drafts.values();
+    const durationMinutes = parseDurationMinutes(values.hours, values.minutes);
+    const { quality, causeCategory } = values;
     const dateIsValid = wakeDate.value !== '' && wakeDate.value <= today;
 
     dateField.setError(dateIsValid ? null : 'Choose today or an earlier date.');
@@ -165,60 +263,75 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
         : null,
     );
     setChoiceError(qualityError, quality ? null : 'Rate the night from 1 to 5.');
-    setChoiceError(causeError, cause ? null : 'Pick the closest reason.');
+    setChoiceError(causeError, isCause(causeCategory) ? null : 'Pick the closest reason.');
 
-    if (!dateIsValid || durationMinutes === null || !quality || !cause || !isCause(cause)) {
+    if (!dateIsValid || durationMinutes === null || !quality || !isCause(causeCategory)) {
       return null;
     }
     return {
-      localDate: wakeDate.value,
-      durationMinutes,
-      quality: Number(quality),
-      causeCategory: cause,
-      aiUsageNote: aiUsageNote.value.trim(),
-      interruptionNote: interruptionNote.value.trim(),
-      helpfulNote: helpfulNote.value.trim(),
+      values,
+      input: {
+        localDate: wakeDate.value,
+        durationMinutes,
+        quality: Number(quality),
+        causeCategory,
+        aiUsageNote: values.aiUsageNote.trim(),
+        interruptionNote: values.interruptionNote.trim(),
+        helpfulNote: values.helpfulNote.trim(),
+      },
     };
   }
 
   form.addEventListener('input', (event) => {
-    if (event.target !== wakeDate) {
-      dirty = true;
-      status.clear();
+    const target = event.target;
+    for (const [name, control] of Object.entries(textControls)) {
+      if (target === control) {
+        drafts.edit(name as keyof typeof textControls, control.value);
+        status.clear();
+      }
+    }
+    for (const [name, inputs] of Object.entries(choiceControls)) {
+      const chosen = inputs.find((input) => input === target);
+      if (chosen) {
+        drafts.edit(name as keyof typeof choiceControls, chosen.value);
+        status.clear();
+      }
     }
   });
 
   wakeDate.addEventListener('change', () => {
-    const existing = model && reportFor(model, wakeDate.value);
-    if (existing && !dirty) {
-      fill(existing);
+    // A cleared date is left for the user to finish; submitting it is rejected.
+    if (!wakeDate.value) {
       return;
     }
-    // Another night's saved values must not be carried over to this date by accident.
-    if (loadedDate && !dirty) {
-      const chosenDate = wakeDate.value;
-      clear();
-      wakeDate.value = chosenDate;
+    const setAside = drafts.select(wakeDate.value);
+    showDraft();
+    if (setAside) {
+      status.show(
+        `Your unsaved changes for ${formatLocalDate(setAside)} are kept. Switch back to that date to finish them.`,
+      );
+    } else {
+      status.clear();
     }
-    showExistingNight();
   });
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const input = readInput();
-    if (!input) {
+    const submission = readInput();
+    if (!submission) {
       status.show('Check the highlighted fields.', 'error');
       return;
     }
     void runOnce(submit, status, async () => {
-      const { feedback, unchanged, report } = await api.saveCheckIn(input);
-      clear();
+      const response = await api.saveCheckIn(submission.input);
+      const { report, unchanged } = response;
+      drafts.markSaved(submission.input.localDate, submission.values);
       status.show(
         unchanged
           ? 'Already logged exactly like that. Nothing changed.'
           : `Saved ${formatDuration(report.durationMinutes)} for ${formatLocalDate(report.localDate)}.`,
       );
-      await dependencies.onSaved(feedback, report.localDate);
+      await dependencies.onSaved(response);
     });
   });
 
@@ -226,24 +339,21 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
     element,
     render(next) {
       model = next;
-      const today = next.dashboard.todayLocalDate;
-      wakeDate.max = today;
-      if (loadedDate && !reportFor(next, loadedDate)) {
-        clear();
+      wakeDate.max = next.dashboard.todayLocalDate;
+      drafts.followToday(next.dashboard.todayLocalDate);
+      if (renderedNightMode !== next.nightMode) {
+        renderedNightMode = next.nightMode;
+        foldSummary.hidden = !next.nightMode;
+        fold.open = !next.nightMode;
       }
-      if (!dirty) {
-        // Follow "today" across midnight, but keep a past date the user picked on purpose.
-        if (!wakeDate.value || wakeDate.value === wakeDate.dataset.today) {
-          wakeDate.value = today;
-        }
-      }
-      wakeDate.dataset.today = today;
-      showExistingNight();
+      showDraft();
     },
     edit(report) {
       status.clear();
-      fill(report);
-      dirty = true;
+      drafts.select(report.localDate);
+      showDraft();
+      notes.open = Boolean(report.aiUsageNote || report.interruptionNote || report.helpfulNote);
+      fold.open = true;
       scrollToElement(element);
       title.focus({ preventScroll: true });
     },

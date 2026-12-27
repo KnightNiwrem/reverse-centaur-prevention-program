@@ -64,11 +64,11 @@ describe('empathy rules', () => {
     expect(isDistressed(undefined, null)).toBe(false);
   });
 
-  test('the Mare is suppressed by distress, night mode or playful mode being off', () => {
-    const calm = { distressed: false, playfulMode: true, nightMode: false };
+  test('the Mare is suppressed by distress, a quiet closure or playful mode being off', () => {
+    const calm = { distressed: false, playfulMode: true, quietClosure: false };
     expect(allowsMareCameo(calm)).toBe(true);
     expect(allowsMareCameo({ ...calm, distressed: true })).toBe(false);
-    expect(allowsMareCameo({ ...calm, nightMode: true })).toBe(false);
+    expect(allowsMareCameo({ ...calm, quietClosure: true })).toBe(false);
     expect(allowsMareCameo({ ...calm, playfulMode: false })).toBe(false);
   });
 });

@@ -1,17 +1,23 @@
 import type {
+  CoachMessageResult,
   DashboardState,
+  DemoStepResponse,
   ProfileUpdateInput,
+  SleepCheckInResponse,
   SleepReport,
   UserProfile,
 } from '../domain/types.ts';
 import { ApiError, api } from './api.ts';
 import { calendarDateIn, clockTimeIn, isDistressed, resolveNightMode } from './display-rules.ts';
-import { button, el, statusLine } from './dom.ts';
-import type { DisplayPreferences, NightFeedback, View, ViewModel } from './view.ts';
+import { button, el, scrollToElement, statusLine } from './dom.ts';
+import type { DisplayPreferences, View, ViewModel } from './view.ts';
 import { createAvatarHero } from './views/avatar-hero.ts';
 import { createCheckInView } from './views/check-in.ts';
+import { createCoachView } from './views/coach.ts';
 import { createCompanion } from './views/companion.ts';
+import { createDemoBar } from './views/demo-bar.ts';
 import { createIdeaInbox } from './views/idea-inbox.ts';
+import { createLullabyOverlay } from './views/lullaby-overlay.ts';
 import { createMemoryPrivacyView } from './views/memory-privacy.ts';
 import { createSettingsView } from './views/onboarding.ts';
 import { createSleepHistory } from './views/sleep-history.ts';
@@ -45,12 +51,23 @@ async function loadStableData(): Promise<StableData> {
   return { dashboard, reports };
 }
 
+/** Replaces or adds one night, newest first like the server's list. */
+function withReport(reports: SleepReport[], saved: SleepReport): SleepReport[] {
+  return [saved, ...reports.filter((report) => report.localDate !== saved.localDate)].sort((a, b) =>
+    b.localDate.localeCompare(a.localDate),
+  );
+}
+
 function startApp(root: HTMLElement, initialData: StableData): void {
   let { dashboard, reports } = initialData;
   /** The user's theme and sweater choices while they are ahead of the saved profile. */
   let chosenPreferences: DisplayPreferences | null = null;
-  let savedFeedback: NightFeedback | null = null;
+  let updatedEarlierDate: string | null = null;
+  /** Set once an idea is parked, the coach says goodnight or a lullaby starts after dark. */
+  let closedTonight = false;
   let latestRefresh = 0;
+  /** The card holding the current demo beat's coach reply or reading. */
+  let highlighted: HTMLElement | null = null;
   let preferenceSaves = Promise.resolve();
   const pageStatus = statusLine();
 
@@ -62,22 +79,55 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   function viewModel(): ViewModel {
     const { profile, latestFeedback, avatar, recentReports } = dashboard;
     const preferences = currentPreferences();
-    const nightFeedback =
-      savedFeedback ??
-      (latestFeedback && { feedback: latestFeedback, localDate: avatar.lastReportDate });
+    const nightMode = resolveNightMode(
+      preferences.nightModeOverride,
+      clockTimeIn(profile.timezone, new Date()),
+      profile.bedtimeStart,
+      profile.bedtimeEnd,
+    );
     return {
       dashboard,
       reports,
       preferences,
-      nightFeedback,
-      nightMode: resolveNightMode(
-        preferences.nightModeOverride,
-        clockTimeIn(profile.timezone, new Date()),
-        profile.bedtimeStart,
-        profile.bedtimeEnd,
-      ),
-      distressed: isDistressed(recentReports[0], nightFeedback?.feedback ?? null),
+      nightMode,
+      distressed: isDistressed(recentReports[0], latestFeedback),
+      quietClosure: lullaby.active || (closedTonight && nightMode),
+      nightFeedback: latestFeedback && {
+        feedback: latestFeedback,
+        localDate: avatar.lastReportDate,
+      },
+      updatedEarlierDate,
     };
+  }
+
+  function closeTonight(): void {
+    closedTonight = viewModel().nightMode;
+    render();
+  }
+
+  /** Puts fetched data on the page, starting the cards afresh when the profile has changed. */
+  function adopt(data: StableData): void {
+    const profileChanged = data.dashboard.profile.id !== dashboard.profile.id;
+    if (data.dashboard.todayLocalDate !== dashboard.todayLocalDate) {
+      updatedEarlierDate = null;
+      closedTonight = false;
+    }
+    ({ dashboard, reports } = data);
+    if (profileChanged) {
+      startAfresh();
+    }
+    render();
+  }
+
+  /** Drops everything on screen that belongs to the previous profile or demo beat. */
+  function startAfresh(): void {
+    lullaby.close();
+    chosenPreferences = null;
+    updatedEarlierDate = null;
+    closedTonight = false;
+    pageStatus.clear();
+    cards = createCards();
+    mountCards();
   }
 
   async function refresh(): Promise<void> {
@@ -86,11 +136,7 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     const fetched = await loadStableData();
     // A slower, older response must not overwrite a newer one.
     if (thisRefresh === latestRefresh) {
-      if (fetched.dashboard.todayLocalDate !== dashboard.todayLocalDate) {
-        savedFeedback = null;
-      }
-      ({ dashboard, reports } = fetched);
-      render();
+      adopt(fetched);
     }
   }
 
@@ -110,7 +156,12 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     if (!dashboard.profile.onboarded) {
       return;
     }
+    const profileId = dashboard.profile.id;
     preferenceSaves = preferenceSaves.then(async () => {
+      // The demo may have been entered or left since this choice was made.
+      if (dashboard.profile.id !== profileId) {
+        return;
+      }
       try {
         const sent = currentPreferences();
         const { profile } = await api.saveProfile(profileInput(dashboard.profile, sent));
@@ -136,98 +187,220 @@ function startApp(root: HTMLElement, initialData: StableData): void {
     });
   }
 
-  const hero = createAvatarHero({ editReport: (report) => checkIn.edit(report) });
-  const checkIn = createCheckInView({
-    async onSaved(feedback, localDate) {
-      savedFeedback = { feedback, localDate };
-      await refresh();
-      hero.reveal();
+  async function onCheckInSaved(response: SleepCheckInResponse): Promise<void> {
+    const { report, editedEarlierNight, unchanged } = response;
+    // The demo may have been entered or left while this save was in flight.
+    if (report.profileId !== dashboard.profile.id) {
+      return;
+    }
+    reports = withReport(reports, report);
+    updatedEarlierDate = editedEarlierNight && !unchanged ? report.localDate : null;
+    // Show the saved night at once, so the form keeps it even if the refresh fails.
+    render();
+    await refresh();
+    cards.hero.reveal();
+  }
+
+  async function onCoachReply(result: CoachMessageResult): Promise<void> {
+    // A reply for the other profile must not appear after entering or leaving the demo.
+    if (result.turn.profileId !== dashboard.profile.id) {
+      return;
+    }
+    dashboard = { ...dashboard, coachHistory: result.history };
+    const closes =
+      result.capturedIdea !== null ||
+      result.suggestedAction === 'goodnight' ||
+      result.suggestedAction === 'park_idea';
+    if (closes) {
+      closeTonight();
+    } else {
+      render();
+    }
+    if (result.research) {
+      cards.companion.showResearch(result.research);
+    }
+    if (result.bedtimeContent) {
+      cards.companion.showReading(result.bedtimeContent);
+    }
+    // A parked idea has to appear in the Morning Inbox.
+    await refresh();
+  }
+
+  async function onDemoStep(response: DemoStepResponse): Promise<void> {
+    latestRefresh += 1;
+    const { reports: demoReports } = await api.getSleepReports();
+    const { beat, coachResult, researchResult, bedtimeResult } = response;
+    dashboard = response.dashboard;
+    reports = demoReports;
+    // Each beat is its own scene: nothing from the previous one may linger.
+    startAfresh();
+    if (coachResult && !dashboard.coachHistory.some((turn) => turn.id === coachResult.turn.id)) {
+      dashboard = { ...dashboard, coachHistory: coachResult.history };
+    }
+    render();
+    cards.companion.suggest({
+      obstacle: beat.suggestedResearchObstacle,
+      interest: beat.suggestedBedtimeInterest,
+    });
+    if (bedtimeResult) {
+      cards.companion.showReading(bedtimeResult);
+    }
+    if (researchResult) {
+      cards.companion.showResearch(researchResult);
+    }
+    if (coachResult) {
+      cards.coach.showReply(coachResult);
+    }
+    highlighted = researchResult || bedtimeResult ? cards.companion.element : cards.coach.element;
+  }
+
+  async function onDemoExit(restored: DashboardState): Promise<void> {
+    latestRefresh += 1;
+    const { reports: restoredReports } = await api.getSleepReports();
+    adopt({ dashboard: restored, reports: restoredReports });
+  }
+
+  /** The cards showing one profile's data. They are rebuilt when that profile changes. */
+  function createCards() {
+    const checkIn = createCheckInView({ onSaved: onCheckInSaved });
+    const hero = createAvatarHero({ editReport: (report) => checkIn.edit(report) });
+    const history = createSleepHistory({
+      editReport: (report) => checkIn.edit(report),
+      async onDeleted() {
+        updatedEarlierDate = null;
+        await refresh();
+      },
+    });
+    const settings = createSettingsView({
+      currentPreferences,
+      async onSaved() {
+        chosenPreferences = null;
+        await refresh();
+        cards.hero.reveal();
+      },
+    });
+    const memoryPrivacy = createMemoryPrivacyView({
+      onChanged: refresh,
+      async onReset() {
+        // Start from a blank page so no erased text lingers in any form or result.
+        window.location.reload();
+      },
+    });
+    const ideaInbox = createIdeaInbox({ onCaptured: closeTonight, onChanged: refresh });
+    const coach = createCoachView({ onReply: onCoachReply, openLullaby: () => lullaby.open() });
+    const companion = createCompanion({ openLullaby: () => lullaby.open() });
+    const views: View[] = [
+      settings,
+      hero,
+      checkIn,
+      coach,
+      ideaInbox,
+      companion,
+      history,
+      memoryPrivacy,
+    ];
+    return { views, settings, hero, checkIn, coach, ideaInbox, companion, history, memoryPrivacy };
+  }
+
+  const lullaby = createLullabyOverlay({
+    onActiveChange(active) {
+      if (active) {
+        closeTonight();
+      } else {
+        render();
+      }
     },
   });
-  const history = createSleepHistory({
-    editReport: (report) => checkIn.edit(report),
-    async onDeleted() {
-      savedFeedback = null;
-      await refresh();
+  const demoBar = createDemoBar({
+    onStep: onDemoStep,
+    onExit: onDemoExit,
+    openLullaby: () => lullaby.open(),
+    showHighlight: () => {
+      if (highlighted) {
+        scrollToElement(highlighted);
+      }
     },
   });
-  const settings = createSettingsView({
-    currentPreferences,
-    async onSaved() {
-      chosenPreferences = null;
-      // The stablekeeper's tone may have changed with the settings.
-      savedFeedback = null;
-      await refresh();
-      hero.reveal();
-    },
-  });
-  const memoryPrivacy = createMemoryPrivacyView({
-    onChanged: refresh,
-    async onReset() {
-      // Start from a blank page so no erased text lingers in any form or result.
-      window.location.reload();
-    },
-  });
-  const ideaInbox = createIdeaInbox({ onChanged: refresh });
-  const companion = createCompanion();
   const topBar = createTopBar({
     changePreferences,
-    openSettings: () => settings.open(),
-    openPrivacy: () => memoryPrivacy.open(),
+    openSettings: () => cards.settings.open(),
+    openPrivacy: () => cards.memoryPrivacy.open(),
+    startDemoTour: () => {
+      demoBar.goToStep(1);
+      scrollToElement(demoBar.element);
+    },
   });
-  const views: View[] = [
-    topBar,
-    settings,
-    hero,
-    checkIn,
-    ideaInbox,
-    companion,
-    history,
-    memoryPrivacy,
-  ];
-  const demoBanner = el('p', { class: 'demo-banner', hidden: true });
-  const primaryColumn = el('div', { class: 'column' }, hero.element);
-  const secondaryColumn = el(
-    'div',
-    { class: 'column' },
-    checkIn.element,
-    ideaInbox.element,
-    companion.element,
-  );
-  // History sits under the avatar when there are two columns, and last when there is one,
-  // so reading and focus order always match what is on screen.
+  let cards = createCards();
+  const primaryColumn = el('div', { class: 'column' });
+  const actionColumn = el('div', { class: 'column' });
+  const main = el('main', {});
+  const privacySlot = el('div', {});
   const wideLayout = window.matchMedia(WIDE_LAYOUT_QUERY);
-  const placeHistory = () =>
-    (wideLayout.matches ? primaryColumn : secondaryColumn).append(history.element);
-  wideLayout.addEventListener('change', placeHistory);
-  placeHistory();
 
-  root.replaceChildren(
-    topBar.element,
-    demoBanner,
-    pageStatus.element,
-    el(
-      'main',
-      {},
-      settings.element,
-      el('div', { class: 'layout' }, primaryColumn, secondaryColumn),
-    ),
-    memoryPrivacy.element,
-  );
+  /**
+   * At night the closure-first cards lead and the check-in comes last. History sits under the
+   * avatar when there are two columns, and last when there is one, so reading and focus order
+   * always match what is on screen.
+   */
+  function arrangeCards(nightMode: boolean): void {
+    const { hero, checkIn, coach, ideaInbox, companion, history } = cards;
+    const windDown = [coach, ideaInbox, companion];
+    const actions = (nightMode ? [...windDown, checkIn] : [checkIn, ...windDown]).map(
+      (view) => view.element,
+    );
+    const primary = [hero.element];
+    (wideLayout.matches ? primary : actions).push(history.element);
+    for (const [column, wanted] of [
+      [primaryColumn, primary],
+      [actionColumn, actions],
+    ] as const) {
+      const inPlace =
+        column.children.length === wanted.length &&
+        wanted.every((card, index) => column.children[index] === card);
+      if (!inPlace) {
+        const focused = document.activeElement;
+        column.replaceChildren(...wanted);
+        // Moving a card drops focus from inside it.
+        if (focused instanceof HTMLElement && focused.isConnected) {
+          focused.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
+  /** Swaps only the cards, so the top bar and demo controls keep focus. */
+  function mountCards(): void {
+    main.replaceChildren(
+      cards.settings.element,
+      el('div', { class: 'layout' }, primaryColumn, actionColumn),
+    );
+    privacySlot.replaceChildren(cards.memoryPrivacy.element);
+  }
 
   function render(): void {
     const model = viewModel();
+    if (!model.nightMode) {
+      closedTonight = false;
+    }
     const page = document.documentElement;
     page.dataset.theme = model.nightMode ? 'night' : 'day';
     page.dataset.sweater = model.preferences.festiveSweater && !model.distressed ? 'on' : 'off';
-    demoBanner.hidden = !model.dashboard.demoActive;
-    demoBanner.textContent = ['Simulated Demo Data', model.dashboard.demoScenarioLabel]
-      .filter(Boolean)
-      .join(' · ');
-    for (const view of views) {
+    arrangeCards(model.nightMode);
+    for (const view of [topBar, demoBar, ...cards.views]) {
       view.render(model);
     }
   }
+
+  wideLayout.addEventListener('change', () => arrangeCards(viewModel().nightMode));
+  root.replaceChildren(
+    topBar.element,
+    demoBar.element,
+    pageStatus.element,
+    main,
+    privacySlot,
+    lullaby.element,
+  );
+  mountCards();
 
   // A page left open moves into night mode, and on to the next day, by itself.
   const currentDate = () => calendarDateIn(dashboard.profile.timezone, new Date());

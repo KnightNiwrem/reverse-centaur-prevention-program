@@ -7,6 +7,7 @@ interface TopBarActions {
   changePreferences(change: Partial<DisplayPreferences>): void;
   openSettings(): void;
   openPrivacy(): void;
+  startDemoTour(): void;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{ value: NightModePreference; label: string }> = [
@@ -60,6 +61,7 @@ export function createTopBar(actions: TopBarActions): View {
         ...themeInputs.map(({ option }) => option),
       ),
       sweaterToggle,
+      button('Demo tour', () => actions.startDemoTour(), { class: 'button button-quiet' }),
       button('Settings', () => actions.openSettings(), { class: 'button button-quiet' }),
       button('Privacy & data', () => actions.openPrivacy(), { class: 'button button-quiet' }),
       connectorBadge,
@@ -68,11 +70,18 @@ export function createTopBar(actions: TopBarActions): View {
 
   return {
     element,
-    render({ dashboard, preferences }) {
+    render({ dashboard, preferences, distressed }) {
       for (const { input } of themeInputs) {
         input.checked = input.value === preferences.nightModeOverride;
       }
       sweaterToggle.setAttribute('aria-pressed', String(preferences.festiveSweater));
+      // Without a cue, a pressed toggle with no visible sweater looks broken.
+      const sweaterPaused = distressed && preferences.festiveSweater;
+      sweaterToggle.textContent = sweaterPaused ? 'Sweater paused' : 'Festive sweater';
+      sweaterToggle.title = sweaterPaused
+        ? 'Festive flair pauses on tough nights. Your choice is saved.'
+        : '';
+      sweaterToggle.dataset.paused = String(sweaterPaused);
       const { mode, detail } = dashboard.connectors.exa;
       connectorBadge.textContent = CONNECTOR_BADGES[mode];
       connectorBadge.dataset.mode = mode;

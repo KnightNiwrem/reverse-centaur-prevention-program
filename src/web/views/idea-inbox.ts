@@ -1,9 +1,11 @@
 import type { CapturedIdea, IdeaStatus } from '../../domain/types.ts';
-import { api } from '../api.ts';
+import { api, createClientRequestIds } from '../api.ts';
 import { button, el, field, runOnce, statusLine } from '../dom.ts';
 import type { View } from '../view.ts';
 
 interface IdeaInboxDependencies {
+  /** A new idea was just parked. */
+  onCaptured(): void;
   onChanged(): Promise<void>;
 }
 
@@ -18,6 +20,8 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
   const captureStatus = statusLine();
   const listStatus = statusLine();
   const submit = el('button', { type: 'submit', class: 'button button-primary' }, 'Park it');
+  // One id for the note being written, kept across retries so it is saved once.
+  const requestIds = createClientRequestIds();
 
   const form = el(
     'form',
@@ -112,6 +116,13 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
     );
   }
 
+  form.addEventListener('input', () => {
+    // Emptying the form abandons that note; whatever comes next is a new one.
+    if (![title, essence, nextStep].some((control) => control.value.trim())) {
+      requestIds.rotate();
+    }
+  });
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const required = [
@@ -126,11 +137,23 @@ export function createIdeaInbox(dependencies: IdeaInboxDependencies): View {
       return;
     }
     void runOnce(submit, captureStatus, async () => {
-      const response = await api.createIdea({
+      const note = {
         title: title.value.trim(),
         essence: essence.value.trim(),
         morningNextStep: nextStep.value.trim(),
-      });
+      };
+      const response = await api.createIdea({ ...note, clientRequestId: requestIds.idFor('note') });
+      const { idea } = response;
+      // A retry after a lost reply returns the first save; bring it up to the latest wording.
+      if (
+        idea.title !== note.title ||
+        idea.essence !== note.essence ||
+        idea.morningNextStep !== note.morningNextStep
+      ) {
+        await api.updateIdea(idea.id, note);
+      }
+      requestIds.rotate();
+      dependencies.onCaptured();
       form.reset();
       form.hidden = true;
       closureMessage.textContent = response.closureMessage;

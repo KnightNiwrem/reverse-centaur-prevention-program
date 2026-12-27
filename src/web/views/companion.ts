@@ -1,10 +1,10 @@
 import type { BedtimeContentResult, ExaCitation, ExaResearchResult } from '../../domain/types.ts';
 import { api } from '../api.ts';
-import { renderMarePortraitSvg } from '../avatars.ts';
-import { button, el, externalLink, field, runOnce, setTrustedSvg, statusLine } from '../dom.ts';
+import { button, el, externalLink, field, runOnce, statusLine } from '../dom.ts';
 import { allowsMareCameo } from '../display-rules.ts';
 import { SOURCE_MODE_LABELS } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
+import { mareCameoCard } from './mare-cameo.ts';
 
 const OBSTACLE_SUGGESTIONS = [
   'winding down after coding',
@@ -56,7 +56,7 @@ interface TabDefinition {
 }
 
 /** A keyboard-navigable tab set: arrow keys move between tabs. */
-function tabs(definitions: TabDefinition[]): HTMLElement {
+function tabs(definitions: TabDefinition[]) {
   const tabButtons = definitions.map(({ id, label }) =>
     button(label, () => select(id), {
       class: 'tab',
@@ -94,11 +94,22 @@ function tabs(definitions: TabDefinition[]): HTMLElement {
     panel.setAttribute('aria-labelledby', `tab-${id}`);
   }
   select(definitions[0].id);
-  return el('div', {}, tabList, ...definitions.map(({ panel }) => panel));
+  return { element: el('div', {}, tabList, ...definitions.map(({ panel }) => panel)), select };
+}
+
+interface CompanionDependencies {
+  openLullaby(): void;
+}
+
+export interface CompanionView extends View {
+  showResearch(result: ExaResearchResult): void;
+  showReading(result: BedtimeContentResult): void;
+  /** Prefills the search and bedtime forms without sending anything. */
+  suggest(suggestion: { obstacle: string | null; interest: string | null }): void;
 }
 
 /** Exa-backed sleep research and calm bedtime reading. */
-export function createCompanion(): View {
+export function createCompanion(dependencies: CompanionDependencies): CompanionView {
   let model: ViewModel | null = null;
   const mareSlot = el('div', {});
 
@@ -108,7 +119,7 @@ export function createCompanion(): View {
       allowsMareCameo({
         distressed: model.distressed,
         playfulMode: model.dashboard.profile.playfulMode,
-        nightMode: model.nightMode,
+        quietClosure: model.quietClosure,
       })
     );
   }
@@ -118,30 +129,7 @@ export function createCompanion(): View {
       mareSlot.replaceChildren();
       return;
     }
-    const portrait = el('div', { class: 'mare-portrait' });
-    setTrustedSvg(portrait, renderMarePortraitSvg());
-    mareSlot.replaceChildren(
-      el(
-        'aside',
-        { class: 'mare-cameo', 'aria-label': 'Chief Safety Mare interruption' },
-        portrait,
-        el(
-          'div',
-          {},
-          el('p', { class: 'eyebrow' }, `Chief Safety Mare · ${cameo.dossierLabel}`),
-          el('p', { class: 'mare-line' }, `“${cameo.mareLine}”`),
-          el(
-            'p',
-            { class: 'stablekeeper' },
-            el('strong', {}, 'Stablekeeper: '),
-            cameo.stablekeeperOverrule,
-          ),
-          button('Back to your pasture', () => mareSlot.replaceChildren(), {
-            class: 'button button-quiet',
-          }),
-        ),
-      ),
-    );
+    mareSlot.replaceChildren(mareCameoCard(cameo, () => mareSlot.replaceChildren()));
   }
 
   // Sleep research
@@ -261,31 +249,61 @@ export function createCompanion(): View {
     });
   });
 
+  const lullabyButton = button('Operation Lullaby', () => dependencies.openLullaby(), {
+    class: 'button button-quiet lullaby-opt-in',
+  });
+  const tabSet = tabs([
+    {
+      id: 'research',
+      label: 'Sleep Research',
+      panel: el('div', {}, researchForm, mareSlot, researchResults),
+    },
+    {
+      id: 'bedtime',
+      label: 'Bedtime Companion',
+      panel: el('div', {}, bedtimeForm, reading, lullabyButton),
+    },
+  ]);
   const element = el(
     'section',
     { class: 'card companion-card' },
     el('h2', {}, 'Research & bedtime companion'),
-    tabs([
-      {
-        id: 'research',
-        label: 'Sleep Research',
-        panel: el('div', {}, researchForm, mareSlot, researchResults),
-      },
-      {
-        id: 'bedtime',
-        label: 'Bedtime Companion',
-        panel: el('div', {}, bedtimeForm, reading),
-      },
-    ]),
+    tabSet.element,
   );
+  let renderedNightMode: boolean | null = null;
 
   return {
     element,
     render(next) {
       model = next;
+      // Nightfall leads with the bedtime tab, without overriding a later choice.
+      if (renderedNightMode !== next.nightMode) {
+        renderedNightMode = next.nightMode;
+        if (next.nightMode) {
+          tabSet.select('bedtime');
+        }
+      }
       // A cameo already on screen leaves as soon as the mood no longer allows it.
       if (!mareIsAllowed()) {
         mareSlot.replaceChildren();
+      }
+    },
+    showResearch(result) {
+      tabSet.select('research');
+      showResearch(result);
+    },
+    showReading(result) {
+      tabSet.select('bedtime');
+      showReading(result);
+    },
+    suggest({ obstacle: suggestedObstacle, interest: suggestedInterest }) {
+      if (suggestedObstacle) {
+        tabSet.select('research');
+        obstacle.value = suggestedObstacle;
+      }
+      if (suggestedInterest) {
+        tabSet.select('bedtime');
+        interest.value = suggestedInterest;
       }
     },
   };

@@ -60,7 +60,7 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
   );
 
   function renderFeedback(model: ViewModel): void {
-    const { nightFeedback, dashboard } = model;
+    const { nightFeedback, updatedEarlierDate, dashboard } = model;
     if (!nightFeedback) {
       feedbackPanel.replaceChildren(
         el(
@@ -79,7 +79,20 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
       ? `${formatScore(report.scoreBeforeHundredths)} → ${formatScore(report.scoreAfterHundredths)} (${formatScoreChange(report.scoreAfterHundredths - report.scoreBeforeHundredths)})`
       : null;
 
+    const { lastReportDate, scoreHundredths } = dashboard.avatar;
+    const earlierNightNotice =
+      updatedEarlierDate && lastReportDate
+        ? [
+            el(
+              'p',
+              { class: 'earlier-night-notice' },
+              `Updated earlier night (${formatLocalDate(updatedEarlierDate)}) — current avatar reflects ${formatLocalDate(lastReportDate)}: ${formatScore(scoreHundredths)}`,
+            ),
+          ]
+        : [];
+
     feedbackPanel.replaceChildren(
+      ...earlierNightNotice,
       el(
         'div',
         { class: 'delta-card', 'data-stage-changed': String(feedback.stageChanged) },
@@ -109,7 +122,7 @@ export function createAvatarHero(actions: AvatarHeroActions): AvatarHeroView {
             el(
               'p',
               { class: 'support-note' },
-              'If sleep has been hard for a while, a doctor or sleep specialist can help. You do not have to sort it out alone, and this app cannot diagnose anything.',
+              'Sleep has been hard lately, and that is not a personal failing. A doctor or sleep specialist can help; you do not have to sort it out alone. This app cannot diagnose anything.',
             ),
           ]
         : []),

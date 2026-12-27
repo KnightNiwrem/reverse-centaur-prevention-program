@@ -127,6 +127,11 @@ a {
   outline-offset: 2px;
 }
 
+/* Headings receive focus from scripts; only keyboard focus draws a ring around them. */
+h2[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -217,15 +222,6 @@ a {
   max-width: 32rem;
   margin: 3rem auto;
   text-align: center;
-}
-
-.demo-banner {
-  text-align: center;
-  font-family: var(--font-mono);
-  font-weight: 600;
-  border: 2px dashed var(--terracotta);
-  border-radius: 10px;
-  padding: 0.4rem;
 }
 
 /* Avatar hero */
@@ -818,6 +814,334 @@ summary h2 {
   border-top: 2px solid var(--terracotta);
 }
 
+.button-quiet[data-paused="true"] {
+  border-style: dashed;
+  color: var(--ink-muted);
+  opacity: 0.75;
+}
+
+.earlier-night-notice {
+  border: 1px dashed var(--amber);
+  border-radius: 10px;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.875rem;
+}
+
+.check-in-fold > summary {
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+}
+
+.check-in-fold[open] > summary {
+  margin-bottom: var(--gap);
+}
+
+/* Stablekeeper coach */
+
+.card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.card-heading h2 {
+  margin: 0;
+}
+
+.coach-turns {
+  list-style: none;
+  margin: 0 0 var(--gap);
+  padding: 0;
+}
+
+.coach-turn {
+  margin-bottom: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.coach-turn[data-role="user"] {
+  margin-left: 1.5rem;
+  background: var(--selected);
+}
+
+.coach-turn p:last-child {
+  margin-bottom: 0;
+}
+
+.coach-content {
+  white-space: pre-line;
+}
+
+.badge-saved {
+  border-color: var(--sage);
+}
+
+.coach-scenarios {
+  margin-bottom: 0.75rem;
+}
+
+.coach-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.coach-form input {
+  flex: 1;
+}
+
+.lullaby-opt-in {
+  margin-top: var(--gap);
+}
+
+/* Simulated demo showcase */
+
+.demo-bar {
+  margin-bottom: var(--gap);
+  padding: clamp(0.75rem, 3vw, 1.25rem);
+  border: 2px dashed var(--terracotta);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.demo-badge {
+  display: inline-block;
+  padding: 0.15rem 0.7rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 2px solid var(--terracotta);
+  border-radius: 999px;
+}
+
+.step-pills {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(2rem, 2.75rem));
+  gap: 0.25rem;
+}
+
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.demo-controls {
+  margin-top: 0.75rem;
+}
+
+.step-pill {
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0;
+  font-family: var(--font-mono);
+}
+
+.step-pill[aria-current="step"] {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+  text-align: center;
+}
+
+.comparison figure {
+  margin: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.comparison-portrait svg {
+  display: block;
+  width: min(100%, 200px);
+  height: auto;
+  margin: 0 auto 0.4rem;
+}
+
+.comparison figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+  overflow-wrap: normal;
+}
+
+/* Operation Lullaby: always lantern-dark, whatever the page theme */
+
+.lullaby {
+  --amber: #d99b52;
+  --ink: #e6dcc8;
+  --ink-muted: #a99f8d;
+  --line: #3a3f4f;
+  --card: #1a1d27;
+  --primary: #d99b52;
+  --on-primary: #191310;
+  color: var(--ink);
+  background: #0b0d12;
+  border: 0;
+  text-align: center;
+}
+
+.lullaby::backdrop {
+  background: rgb(11 13 18 / 70%);
+}
+
+.lullaby[data-phase="consent"] {
+  width: min(28rem, calc(100% - 1.5rem));
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.lullaby-consent .actions {
+  flex-direction: column;
+}
+
+.lullaby[data-phase="playing"],
+.lullaby[data-phase="settled"] {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 1.5rem 1rem 0;
+  overflow-y: auto;
+}
+
+.lullaby[data-phase="playing"] {
+  animation: lullaby-dim 2s ease both;
+}
+
+.lullaby[data-phase="settled"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* A closed dialog stays closed, whatever phase it was left in. */
+.lullaby:not([open]) {
+  display: none;
+}
+
+.lullaby-stage {
+  max-width: 32rem;
+  margin: 0 auto;
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+  line-height: 1.8;
+}
+
+.lantern svg {
+  display: block;
+  width: 7.5rem;
+  margin: 0 auto 1rem;
+}
+
+.lantern-glow,
+.lantern-flame {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: lantern-breathe 8s ease-in-out infinite;
+}
+
+.lullaby-verse {
+  animation: lullaby-dim 3s ease both;
+}
+
+.lullaby-fine {
+  max-width: 32rem;
+  margin: 0.75rem auto;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+}
+
+/* Sticks to the bottom so Stop is reachable however long the verses run. */
+.lullaby-controls {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0 1rem;
+  background: #0b0d12;
+}
+
+.timer-pill {
+  margin: 0;
+  padding: 0.35rem 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.lullaby-volume {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.lullaby-volume input {
+  width: 8rem;
+  padding: 0;
+  accent-color: var(--amber);
+}
+
+.lullaby-stop {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.link-button {
+  padding: 0.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+@keyframes lullaby-dim {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lantern-breathe {
+  50% {
+    transform: scale(1.08);
+    opacity: 0.75;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lullaby[data-phase="playing"],
+  .lullaby-verse,
+  .lantern-glow,
+  .lantern-flame {
+    animation: none;
+  }
+}
+
 /* Progressive calm: less chrome, dimmer art, quieter accents */
 
 :root[data-theme="night"] .secondary {
@@ -825,6 +1149,7 @@ summary h2 {
 }
 
 :root[data-theme="night"] .avatar-frame svg,
+:root[data-theme="night"] .comparison-portrait svg,
 :root[data-theme="night"] .mare-portrait svg {
   filter: brightness(0.86) saturate(0.85);
 }

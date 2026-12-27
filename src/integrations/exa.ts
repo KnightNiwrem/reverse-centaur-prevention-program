@@ -1,10 +1,11 @@
+import { distressSignal } from '../domain/copy';
+import { selectMareCameo } from '../domain/cameos';
 import type { SleepDatabase } from '../db/database';
 import type {
   BedtimeContentResult,
   ConnectorStatusSummary,
   ExaCitation,
   ExaResearchResult,
-  MareCameo,
 } from '../domain/types';
 
 const spriteOrigins = ['http://sprite.internal', 'https://api.sprites.dev'];
@@ -29,6 +30,7 @@ const topics = [
   'thoughts',
   'mind',
   'coding',
+  'programming',
   'screens',
   'screen',
   'waking',
@@ -59,6 +61,17 @@ const topics = [
   'winding',
   'wind',
   'down',
+];
+const excludedBedtimeDomains = [
+  'ncbi.nlm.nih.gov',
+  'pubmed.gov',
+  'sciencedirect.com',
+  'springer.com',
+  'springerlink.com',
+  'nature.com',
+  'doi.org',
+  'jamanetwork.com',
+  'bmj.com',
 ];
 const interests = [
   'horses',
@@ -106,7 +119,10 @@ function keywords(input: string, allowed: string[], fallback: string) {
 }
 
 export function sanitizeQuery(obstacle: string) {
-  return `sleep ${keywords(obstacle, topics, 'hygiene')} guidance`;
+  const topic = keywords(obstacle, topics, 'hygiene');
+  return /\b(coding|programming|ai)\b/.test(topic)
+    ? 'sleep screen use evening work guidance'
+    : `sleep ${topic} guidance`;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -163,6 +179,8 @@ function excerpt(value: unknown, limit: number): string {
   const cleaned = value
     .slice(0, 5000)
     .normalize('NFKC')
+    .replace(/^[ \t|]*#+[ \t]*|\*+/gm, '')
+    .replace(/\|/g, ' ')
     .replace(/<(script|style|iframe|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<[^>]*>|[<>]|&(?:#\w+|\w+);|\p{Cf}/gu, ' ')
     .split(/(?<=[.!?])\s+|[\r\n]+/)
@@ -196,6 +214,15 @@ function publicSources(search: unknown, research: boolean) {
     )
       continue;
     if (research && !isSleepSource(url.hostname)) continue;
+    if (
+      !research &&
+      (excludedBedtimeDomains.some(
+        (domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`),
+      ) ||
+        /(^|\.)(pubmed|pmc|sciencedirect|springer)\./i.test(url.hostname) ||
+        /\.pdf(?:$|[?#/])/i.test(url.href))
+    )
+      continue;
     sources.set(url.href, row);
     if (sources.size === 3) break;
   }
@@ -227,14 +254,6 @@ function citation(
   };
 }
 
-const mare: MareCameo = {
-  id: 'research',
-  dossierLabel: 'Stable Safety Committee',
-  mareLine:
-    'Request escalated to the Stable Safety Committee. Allow six to eight hay bales for review.',
-  stablekeeperOverrule: 'Back to your pasture, Chief. The research is right here.',
-};
-
 const originalStory: BedtimeContentResult = {
   kind: 'story',
   title: 'The Night Porter',
@@ -247,9 +266,14 @@ const originalStory: BedtimeContentResult = {
 };
 
 type Connection = { mode: 'direct_api' | 'sprites_gateway'; base: string };
-type ResearchOptions = { distressMode?: boolean; playfulMode?: boolean; forceCameo?: boolean };
+type ResearchOptions = {
+  distressMode?: boolean;
+  playfulMode?: boolean;
+  forceCameo?: boolean;
+  postClosureOrLullaby?: boolean;
+};
 type ClientOptions = {
-  db?: Pick<SleepDatabase, 'getCachedExa' | 'setCachedExa'>;
+  db?: Pick<SleepDatabase, 'getCachedExa' | 'setCachedExa' | 'revision'>;
   env?: { EXA_GATEWAY_BASE_URL?: string; EXA_API_KEY?: string };
   fetchFn?: (url: string, options: RequestInit) => Promise<Response>;
   now?: () => number;
@@ -346,7 +370,7 @@ export class ExaClient {
     const search = await this.post(connection, '/search', {
       query,
       numResults: 5,
-      ...(research ? { includeDomains: sleepDomains } : {}),
+      ...(research ? { includeDomains: sleepDomains } : { excludeDomains: excludedBedtimeDomains }),
     });
     const sources = publicSources(search, research);
     if (!sources.size) return [];
@@ -369,8 +393,9 @@ export class ExaClient {
   }
 
   private async evidence(query: string, research: boolean) {
+    const revision = this.options.db?.revision;
     const connection = await this.connection();
-    if (!connection) return null;
+    if (revision !== this.options.db?.revision || !connection) return null;
     const key = `${connection.mode}:${query}`;
     const cached = this.options.db?.getCachedExa(key);
     if (cached?.length) return { citations: cached, sourceMode: connection.mode, cached: true };
@@ -384,15 +409,20 @@ export class ExaClient {
     } catch {
       return null;
     }
-    if (!citations.length) return null;
+    if (!citations.length || revision !== this.options.db?.revision) return null;
     this.options.db?.setCachedExa(key, citations, 24 * 60 * 60 * 1000);
     return { citations, sourceMode: connection.mode, cached: false };
   }
 
   private researchCameo(options: ResearchOptions, distress: boolean) {
-    if (distress || options.playfulMode === false) return null;
-    const show = options.forceCameo ?? this.playfulSearches++ % 4 === 0;
-    return show ? mare : null;
+    return selectMareCameo({
+      trigger: 'research',
+      distressed: distress,
+      playfulMode: options.playfulMode ?? true,
+      postClosureOrLullaby: options.postClosureOrLullaby ?? false,
+      forceCameo: options.forceCameo,
+      sequence: this.playfulSearches++,
+    });
   }
 
   async researchSleepObstacle(
@@ -400,11 +430,7 @@ export class ExaClient {
     options: ResearchOptions = {},
   ): Promise<ExaResearchResult> {
     const querySanitized = sanitizeQuery(obstacle);
-    const distress =
-      options.distressMode ||
-      /insomnia|illness|emergency|distress|panic|grief|pain|depress|sick|terrified|desperate/i.test(
-        obstacle,
-      );
+    const distress = options.distressMode || distressSignal(obstacle);
     const evidence = (await this.evidence(querySanitized, true)) ?? {
       citations: [],
       sourceMode: 'fallback_offline' as const,
@@ -422,7 +448,7 @@ export class ExaClient {
         ? 'If this keeps happening, consider talking with a doctor or sleep specialist.'
         : null,
       fallbackNotice: first ? null : 'Exa evidence is unavailable. No sources were added.',
-      cameo: first ? this.researchCameo(options, distress) : null,
+      cameo: first || options.forceCameo ? this.researchCameo(options, distress) : null,
     };
   }
 
@@ -432,7 +458,10 @@ export class ExaClient {
   ): Promise<BedtimeContentResult> {
     const selected = kind === 'any' ? 'fact' : kind;
     const topic = keywords(interest, interests, 'nature');
-    const query = `calm ${topic} ${selected === 'fact' ? 'gentle fact' : `public domain ${selected}`}`;
+    const query =
+      selected === 'fact'
+        ? `cozy ${topic} nature facts folklore gentle curiosities`
+        : `gentle ${topic} public domain bedtime ${selected}`;
     const evidence = await this.evidence(query, false);
     const item = evidence?.citations[0];
     if (!evidence || !item) return { ...originalStory };

@@ -5,6 +5,7 @@ import {
   localTime,
   isValidLocalDate,
   isInBedtimeWindow,
+  isInWindDownWindow,
   isValidTime,
 } from '../src/domain/dates';
 
@@ -82,4 +83,28 @@ test('spring gap and both fall folds use local wall time', () => {
     true,
     true,
   ]);
+});
+
+test('wind-down starts one wall-clock hour before bed, including midnight wrap and DST folds', () => {
+  const times = ['23:29', '23:30', '00:00', '00:30', '07:29', '07:30'].map(
+    (time) => new Date(`2026-12-20T${time}Z`),
+  );
+  expect(times.map((now) => isInWindDownWindow(now, 'UTC', '00:30', '07:30'))).toEqual([
+    false,
+    true,
+    true,
+    true,
+    true,
+    false,
+  ]);
+  expect(times.map((now) => isInWindDownWindow(now, 'UTC', '00:30', '07:30', 0))).toEqual(
+    times.map((now) => isInBedtimeWindow(now, 'UTC', '00:30', '07:30')),
+  );
+  for (const instant of [
+    '2026-03-08T06:59Z',
+    '2026-03-08T07:00Z',
+    '2026-11-01T05:30Z',
+    '2026-11-01T06:30Z',
+  ])
+    expect(isInWindDownWindow(new Date(instant), 'America/New_York', '02:30', '04:00')).toBeTrue();
 });

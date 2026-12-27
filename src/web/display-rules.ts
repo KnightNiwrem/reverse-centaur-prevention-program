@@ -83,7 +83,8 @@ export function isDistressed(
 export function allowsMareCameo(context: {
   distressed: boolean;
   playfulMode: boolean;
-  nightMode: boolean;
+  /** A lullaby is running, or tonight has already been closed: nothing new may perk anyone up. */
+  quietClosure: boolean;
 }): boolean {
-  return context.playfulMode && !context.distressed && !context.nightMode;
+  return context.playfulMode && !context.distressed && !context.quietClosure;
 }

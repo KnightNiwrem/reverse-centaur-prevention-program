@@ -187,7 +187,11 @@ export function createMemoryPrivacyView(
       'section',
       { class: 'danger-zone' },
       el('h3', {}, 'Erase everything'),
-      el('p', {}, 'Deletes your settings, check-ins, ideas and memories. This cannot be undone.'),
+      el(
+        'p',
+        {},
+        'Deletes your settings, check-ins, ideas, memories and coach conversations. This cannot be undone.',
+      ),
       el(
         'label',
         { class: 'checkbox' },
@@ -202,12 +206,20 @@ export function createMemoryPrivacyView(
   function renderPolicies({ dashboard }: ViewModel): void {
     const { privacy, connectors } = dashboard;
     const rows = [
-      ['Stored', 'Settings, sleep check-ins, ideas and memories.'],
+      ['Stored', 'Settings, sleep check-ins, ideas, memories and coach conversations.'],
       ['Where', privacy.storageLocation],
       ['Sent to Exa', privacy.outboundExaPolicy],
       ['Sent to a language model', privacy.outboundLlmPolicy],
       ['Fonts', 'This page requests its typefaces from Google Fonts.'],
       ['Exa connection', `${SOURCE_MODE_LABELS[connectors.exa.mode]}. ${connectors.exa.detail}`],
+      [
+        'Language model',
+        `${connectors.llm.configured ? 'Connected' : 'Not connected'}. ${connectors.llm.detail}`,
+      ],
+      [
+        'Narration voice',
+        `${connectors.tts.configured ? 'Connected' : 'Not connected'}. ${connectors.tts.detail}`,
+      ],
     ];
     policies.replaceChildren(
       ...rows.flatMap(([term, description]) => [el('dt', {}, term), el('dd', {}, description)]),

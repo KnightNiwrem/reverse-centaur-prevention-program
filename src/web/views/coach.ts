@@ -143,7 +143,11 @@ export function createCoachView(dependencies: CoachDependencies): CoachView {
           latestReply.suggestedAction === 'operation_lullaby'));
 
     const isLive = latest ? latest.sourceMode !== 'fallback_offline' : connectors.llm.configured;
-    sourceBadge.textContent = isLive ? 'Live Gemini Coach' : 'Local Stablekeeper';
+    sourceBadge.textContent = isLive
+      ? connectors.llm.detail.includes('gpt-6.1-terra')
+        ? 'Live Coach · GPT-6.1 Terra'
+        : 'Live AI Coach'
+      : 'Local Stablekeeper';
     sourceBadge.dataset.mode = isLive ? 'direct_api' : 'fallback_offline';
 
     const state = JSON.stringify([turns.map((turn) => turn.id), cameoAllowed, offerLullaby]);

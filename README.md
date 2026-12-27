@@ -2,7 +2,7 @@
 
 **An AI sleep agent that wants you to stop using AI and go to sleep.**
 
-Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using the **Exa** and **Speechify** Sprites connectors (with optional **Google Gemini** connector support).
+Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three live **Sprites connectors**: **OpenAI (`gpt-6.1-terra`)**, **Exa**, and **Speechify (`simba-3.2`)**.
 
 > _Sleep well and become a proud centaur. Stay up until 3 a.m. supervising coding agents and become a reverse centaur: a human body with a horse's head._
 
@@ -21,9 +21,9 @@ Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using the **Exa** and 
 - **Runtime:** Single Bun TypeScript server (`src/main.ts`, `Bun.serve`, default port `8080`, `0.0.0.0`) bundling the TypeScript browser UI (`src/web/app.ts`) on startup.
 - **Persistence:** Local SQLite (`bun:sqlite`, WAL mode) on the Sprite's persistent filesystem (`RCPP_DB_PATH`, default `./data/rcpp.sqlite`), surviving Sprite sleep and restart.
 - **Zero-Key Sprites Connectors:**
-  - **Exa** (`src/integrations/exa.ts`): Discovers `http://sprite.internal/v1/gateway/list` (Sprites 2) or `https://api.sprites.dev/v1/gateway/list` (Sprites 1), calling `POST /search` and `POST /contents` with sanitized topical keywords, domain filtering, rate limiting, and SQLite public-evidence caching.
-  - **Speechify** (`src/integrations/speechify.ts`): Discovers `provider: "speechify"` via the Sprites gateway, calling `POST /v1/audio/speech` with ONLY the fixed fictional Operation Lullaby script, caching audio under `data/audio/`.
-  - **Google Gemini (optional)** (`src/integrations/gemini.ts`): Auto-discovers `provider: "gemini"` via the Sprites gateway for dynamic Stablekeeper openings (with strict JSON validation and full local Stablekeeper fallback when unconfigured or offline).
+  - **OpenAI** (`src/integrations/openai.ts`): Discovers `provider: "openai"` via `http://sprite.internal/v1/gateway/list` (Sprites 2) or `https://api.sprites.dev/v1/gateway/list` (Sprites 1), strictly allowlisted to **`gpt-6.1-terra`** with structured JSON outputs, safety/tone validation, and full local Stablekeeper fallback when offline.
+  - **Exa** (`src/integrations/exa.ts`): Discovers `provider: "exa"` via the Sprites gateway, calling `POST /search` and `POST /contents` with sanitized topical keywords, domain filtering, rate limiting, and SQLite public-evidence caching.
+  - **Speechify** (`src/integrations/speechify.ts`): Discovers `provider: "speechify"` via the Sprites gateway, calling `POST /v1/audio/speech` with ONLY the fixed fictional Operation Lullaby script (`simba-3.2`, voice `alec`), caching MP3 audio under `data/audio/`.
 
 ## Local Development
 
@@ -51,9 +51,9 @@ When running inside a Fly.io Sprite with granted connectors, no API keys are nee
 
 - `PORT` — HTTP port (default `8080`)
 - `RCPP_DB_PATH` — SQLite file path (default `./data/rcpp.sqlite`)
+- `OPENAI_GATEWAY_BASE_URL` or `OPENAI_API_KEY` — optional OpenAI endpoint/key (model strictly restricted to `gpt-6.1-terra`)
 - `EXA_GATEWAY_BASE_URL` or `EXA_API_KEY` — optional Exa endpoint/key
 - `SPEECHIFY_GATEWAY_BASE_URL` or `SPEECHIFY_API_KEY` — optional Speechify endpoint/key (`SPEECHIFY_MODEL` default `simba-3.2`, `SPEECHIFY_VOICE_ID` default `alec`)
-- `GEMINI_GATEWAY_BASE_URL` or `GEMINI_API_KEY` — optional Gemini endpoint/key (`GEMINI_CHAT_MODEL`, `GEMINI_TTS_MODEL`)
 
 ## Deploying to Fly.io Sprites (Sprites 2)
 

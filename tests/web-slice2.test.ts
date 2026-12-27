@@ -431,7 +431,7 @@ describe('coach card', () => {
     expect(cameos({ quietClosure: true })).toBe(0);
     expect(cameos({ dashboard: { profile: { playfulMode: false } as never } })).toBe(0);
     const { view } = coachWith(history);
-    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('Live Gemini Coach');
+    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('Live AI Coach');
     view.render(model({ quietClosure: true, dashboard: { coachHistory: history } }));
     expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
   });

@@ -13,6 +13,7 @@ import { localDate, isInBedtimeWindow, isInWindDownWindow } from './domain/dates
 import { isInvoluntary, hasRecurringInsomnia, replaySleepHistory } from './domain/progression';
 import { DemoController } from './domain/demo';
 import { GeminiClient } from './integrations/gemini';
+import { OpenAiClient } from './integrations/openai';
 import { SpeechifyClient } from './integrations/speechify';
 import { StablekeeperCoach } from './integrations/coach';
 import { LullabyService } from './integrations/audio';
@@ -28,6 +29,7 @@ interface AppOptions {
   dbPath?: string;
   now?: () => Date;
   exaClient?: Pick<ExaClient, 'status' | 'researchSleepObstacle' | 'fetchBedtimeContent'>;
+  openaiClient?: Pick<OpenAiClient, 'status' | 'generateCoachJson'>;
   geminiClient?: Pick<GeminiClient, 'status' | 'generateCoachJson' | 'synthesizeTtsWav'>;
   speechifyClient?: Pick<SpeechifyClient, 'status' | 'synthesizeSpeech'>;
   publicDir?: string;
@@ -82,6 +84,7 @@ export function createApp(options: AppOptions = {}) {
   const clock = options.now ?? (() => new Date());
   const db = new SleepDatabase(options.dbPath, clock);
   const exa = options.exaClient ?? new ExaClient({ db, now: () => clock().getTime() });
+  const openai = options.openaiClient ?? new OpenAiClient({ now: () => clock().getTime() });
   const gemini = options.geminiClient ?? new GeminiClient({ now: () => clock().getTime() });
   const audioCacheDir =
     options.dbPath && options.dbPath !== ':memory:'
@@ -92,21 +95,30 @@ export function createApp(options: AppOptions = {}) {
   const speechify =
     options.speechifyClient ??
     new SpeechifyClient({ cacheDir: audioCacheDir, now: () => clock().getTime() });
-  const coach = new StablekeeperCoach(db, gemini, exa);
+  const coachBrain: Pick<GeminiClient, 'generateCoachJson'> = {
+    async generateCoachJson(context) {
+      const fromOpenAi = await openai.generateCoachJson(context);
+      if (fromOpenAi) return fromOpenAi;
+      return gemini.generateCoachJson(context);
+    },
+  };
+  const coach = new StablekeeperCoach(db, coachBrain, exa);
   const lullaby = new LullabyService(gemini, speechify);
   const demo = new DemoController(db, coach, exa, dashboard);
   const publicDir = options.publicDir ?? join(import.meta.dir, '../public');
   const script = browserScript().catch(() => null);
 
   async function connectorStatus() {
-    const [sources, models, ttsPrimary] = await Promise.all([
+    const [sources, llmPrimary, models, ttsPrimary] = await Promise.all([
       exa.status(),
+      openai.status(),
       gemini.status(),
       speechify.status(),
     ]);
     return {
       ...sources,
       ...models,
+      llm: llmPrimary.configured ? llmPrimary : models.llm,
       tts: ttsPrimary.configured ? ttsPrimary : models.tts,
     };
   }
@@ -149,7 +161,7 @@ export function createApp(options: AppOptions = {}) {
         outboundExaPolicy:
           'Research and bedtime requests send only general topic keywords and public source URLs to Exa.',
         outboundLlmPolicy: connectors.llm.configured
-          ? 'Gemini receives your current coach message, recent editable memories, avatar stage, bedtime window, tone and summary counts. Leave identifying details out of messages and memories. Optional speech sends only fixed fictional verses.'
+          ? `${connectors.llm.detail.startsWith('OpenAI') ? 'OpenAI (gpt-6.1-terra)' : connectors.llm.detail.startsWith('Gemini') ? 'Gemini' : 'The configured AI model'} receives your current coach message, recent editable memories, avatar stage, bedtime window, tone and summary counts. Leave identifying details out of messages and memories.${connectors.tts.configured ? ' Optional Operation Lullaby speech sends only fixed fictional verses.' : ''}`
           : connectors.tts.configured
             ? 'Coach replies stay local. No profile, sleep notes or memories are sent to a model. Optional Operation Lullaby speech sends only fixed fictional verses.'
             : 'Coach replies stay local. No profile, sleep notes or memories are sent to a model.',

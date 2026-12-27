@@ -18,7 +18,7 @@ tar -czf - package.json tsconfig.json biome.json public src \
   | fly sprites exec -s "${SPRITE_NAME}" -- sh -c \
     "mkdir -p '${APP_DIR}' '${DATA_DIR}' && rm -rf '${APP_DIR}/src' '${APP_DIR}/public' && tar -xzf - -C '${APP_DIR}'"
 
-echo "==> Registering HTTP service on port ${PORT}..."
+echo "==> Registering and restarting HTTP service on port ${PORT}..."
 fly sprites services register "${SPRITE_NAME}" http \
   --port "${PORT}" \
   --cwd "${APP_DIR}" \
@@ -26,6 +26,7 @@ fly sprites services register "${SPRITE_NAME}" http \
   --env "RCPP_DB_PATH=${DATA_DIR}/rcpp.sqlite" \
   -- /opt/s2-default/bin/bun src/main.ts
 
+fly sprites services restart "${SPRITE_NAME}" http
 sleep 2
 
 echo "==> Service status:"

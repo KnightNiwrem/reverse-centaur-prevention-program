@@ -12,8 +12,9 @@ const { exa, llm, tts } = await app.connectorStatus();
 console.log(
   'Exa connector',
   exa.mode,
-  'Gemini coach',
+  'OpenAI coach',
   llm.mode,
-  'Speech configured',
-  tts.configured,
+  llm.model ?? 'none',
+  'Speechify',
+  tts.mode,
 );

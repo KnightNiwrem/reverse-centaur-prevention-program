@@ -1332,6 +1332,10 @@ describe('M3 steward regression guards', () => {
     // Switching to Day mode hides the stored night lullaby offer without needing a new message.
     render({ nightMode: false });
     expect(offers()).not.toContain('Authorize Operation Lullaby');
+
+    // An empty conversation greets with daytime words in day mode.
+    chat.render(history([], { nightMode: false }));
+    expect(fake(chat.element).textContent).toContain('Tell me how you slept');
   });
 
   test('acute crisis hides demo lullaby offers and avatar commentary while preserving score and recovery', async () => {

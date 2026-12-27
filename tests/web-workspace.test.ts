@@ -207,6 +207,17 @@ describe('fast paths', () => {
     expect(textInput(workspace.one('check-in-widget'), '24').value).toBe('7');
   });
 
+  test('keeps a half-typed idea in sight as night falls', async () => {
+    const workspace = await start();
+    await press(workspace.one('composer-chips'), 'Park an idea');
+    const [title] = inputs(workspace.one('park-idea-widget'));
+    type(title, 'Lantern app');
+    pick(workspace.one('top-bar'), 'theme', 'night');
+    await workspace.idle();
+    expect(workspace.one('park-idea-widget').hidden).toBe(false);
+    expect(title.value).toBe('Lantern app');
+  });
+
   test('a parked idea becomes a deposit slip that leads to the inbox', async () => {
     const workspace = await start();
     workspace.sent.length = 0;

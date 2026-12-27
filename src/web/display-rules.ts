@@ -1,5 +1,6 @@
 import type {
   CheckInFeedback,
+  CoachTurn,
   NightModePreference,
   SleepCauseCategory,
   SleepReport,
@@ -78,6 +79,13 @@ export function isDistressed(
     return true;
   }
   return latestReport !== undefined && INVOLUNTARY_CAUSES.has(latestReport.causeCategory);
+}
+
+/** Whether the coach's latest reply answered immediate danger. An ordinary reply clears it. */
+export function isAcuteCrisis(coachHistory: CoachTurn[]): boolean {
+  return (
+    coachHistory.findLast((turn) => turn.role === 'assistant')?.distressLevel === 'acute_crisis'
+  );
 }
 
 export function allowsMareCameo(context: {

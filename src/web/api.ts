@@ -22,18 +22,66 @@ import type {
   UserProfile,
 } from '../domain/types.ts';
 
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Coach replies, demo beats and narration may wait on a model or a search before answering. */
 const GENERATION_TIMEOUT_MS = 60_000;
 
+interface ApiErrorInfo {
+  /** The server's error code, or a client-side code when there was no usable server reply. */
+  code?: string;
+  /** HTTP status; 0 when no response arrived. */
+  status?: number;
+  fieldErrors?: Record<string, string>;
+}
+
 export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
   readonly fieldErrors: Record<string, string>;
 
-  constructor(message: string, fieldErrors: Record<string, string> = {}, options?: ErrorOptions) {
+  constructor(
+    message: string,
+    { code = 'unknown_error', status = 0, fieldErrors = {} }: ApiErrorInfo = {},
+    options?: ErrorOptions,
+  ) {
     super(message, options);
     this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
     this.fieldErrors = fieldErrors;
   }
+}
+
+/** The profile a write is meant for, as the page last showed it. */
+interface ProfileContext {
+  profileId: string;
+  profileRevision: number;
+}
+
+export interface ResetResult {
+  reset: boolean;
+  scope: 'local' | 'demo';
+  dashboard: DashboardState;
+}
+
+/** Entering, stepping and leaving the demo switch profiles on purpose, so they are never bound. */
+const PROFILE_SWITCHING_PATHS: ReadonlySet<string> = new Set(['/api/demo/step', '/api/demo/exit']);
+
+let displayedProfile: ProfileContext | null = null;
+let profileChangedListener: (() => void) | null = null;
+
+function setProfileContext(profileId: string, profileRevision: number): void {
+  displayedProfile = { profileId, profileRevision };
+}
+
+function trackDashboard(dashboard: DashboardState): void {
+  setProfileContext(dashboard.profile.id, dashboard.profileRevision);
+}
+
+function sameProfileContext(one: ProfileContext | null, other: ProfileContext | null): boolean {
+  return one?.profileId === other?.profileId && one?.profileRevision === other?.profileRevision;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,38 +100,64 @@ function hasFields<Response extends object>(
   return isRecord(value) && fields.every((field) => field in value);
 }
 
+interface RequestOptions {
+  body?: unknown;
+  timeoutMs?: number;
+  /** Binds a write to this profile instead of the one last shown. */
+  profile?: ProfileContext;
+}
+
 async function request<Response extends object>(
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  method: HttpMethod,
   path: string,
   expectedFields: ReadonlyArray<keyof Response & string>,
-  body?: unknown,
-  timeoutMs = REQUEST_TIMEOUT_MS,
+  { body, timeoutMs = REQUEST_TIMEOUT_MS, profile }: RequestOptions = {},
 ): Promise<Response> {
+  const bound =
+    method === 'GET' || PROFILE_SWITCHING_PATHS.has(path) ? null : (profile ?? displayedProfile);
+  const headers: Record<string, string> = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (bound) {
+    headers['X-RCPP-Profile-Id'] = bound.profileId;
+    headers['X-RCPP-Profile-Revision'] = String(bound.profileRevision);
+  }
+
   let response: globalThis.Response;
   try {
     response = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (cause) {
     throw new ApiError(
       'The stable server did not answer. Check your connection and try again.',
-      {},
+      { code: 'network_error' },
       { cause },
     );
   }
 
+  const { status } = response;
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    if (isErrorResponse(payload)) {
-      throw new ApiError(payload.error.message, payload.error.details);
+    if (!isErrorResponse(payload)) {
+      throw new ApiError(`The stable server returned an error (${status}).`, { status });
     }
-    throw new ApiError(`The stable server returned an error (${response.status}).`);
+    const { code, message, details } = payload.error;
+    // A rejection for a profile the page has since left is expected, and needs no warning.
+    if (code === 'profile_changed' && bound && sameProfileContext(bound, displayedProfile)) {
+      profileChangedListener?.();
+    }
+    throw new ApiError(message, { code, status, fieldErrors: details });
   }
   if (!hasFields<Response>(payload, expectedFields)) {
-    throw new ApiError('The stable server sent a reply this page does not understand.');
+    throw new ApiError('The stable server sent a reply this page does not understand.', {
+      code: 'invalid_reply',
+      status,
+    });
   }
   return payload;
 }
@@ -120,9 +194,17 @@ export function createClientRequestIds() {
 const itemPath = (collection: string, id: string) => `${collection}/${encodeURIComponent(id)}`;
 
 export const api = {
-  getDashboard: () =>
-    request<DashboardState>('GET', '/api/dashboard', [
+  setProfileContext,
+
+  /** Called when the server refuses a write because the profile on screen is out of date. */
+  onProfileChanged(listener: () => void): void {
+    profileChangedListener = listener;
+  },
+
+  async getDashboard(): Promise<DashboardState> {
+    const dashboard = await request<DashboardState>('GET', '/api/dashboard', [
       'profile',
+      'profileRevision',
       'avatar',
       'recentReports',
       'ideas',
@@ -132,7 +214,10 @@ export const api = {
       'coachHistory',
       'demoActive',
       'todayLocalDate',
-    ]),
+    ]);
+    trackDashboard(dashboard);
+    return dashboard;
+  },
 
   getSleepReports: () => request<{ reports: SleepReport[] }>('GET', '/api/sleep', ['reports']),
 
@@ -141,7 +226,7 @@ export const api = {
       'PUT',
       '/api/profile',
       ['profile', 'todayLocalDate'],
-      input,
+      { body: input },
     ),
 
   saveCheckIn: (input: SleepCheckInInput) =>
@@ -149,7 +234,7 @@ export const api = {
       'POST',
       '/api/sleep',
       ['report', 'avatar', 'feedback', 'editedEarlierNight', 'unchanged'],
-      input,
+      { body: input },
     ),
 
   deleteCheckIn: (localDate: string) =>
@@ -160,38 +245,48 @@ export const api = {
       'POST',
       '/api/ideas',
       ['idea', 'closureMessage'],
-      input,
+      { body: input },
     ),
 
   updateIdea: (id: string, input: IdeaUpdateInput) =>
-    request<{ idea: CapturedIdea }>('PATCH', itemPath('/api/ideas', id), ['idea'], input),
+    request<{ idea: CapturedIdea }>('PATCH', itemPath('/api/ideas', id), ['idea'], {
+      body: input,
+    }),
 
   deleteIdea: (id: string) =>
     request<{ deleted: boolean }>('DELETE', itemPath('/api/ideas', id), ['deleted']),
 
   createMemory: (input: MemoryCreateInput) =>
-    request<{ memory: AgentMemory }>('POST', '/api/memories', ['memory'], input),
+    request<{ memory: AgentMemory }>('POST', '/api/memories', ['memory'], { body: input }),
 
   updateMemory: (id: string, input: MemoryUpdateInput) =>
-    request<{ memory: AgentMemory }>('PATCH', itemPath('/api/memories', id), ['memory'], input),
+    request<{ memory: AgentMemory }>('PATCH', itemPath('/api/memories', id), ['memory'], {
+      body: input,
+    }),
 
   deleteMemory: (id: string) =>
     request<{ deleted: boolean }>('DELETE', itemPath('/api/memories', id), ['deleted']),
 
-  resetAllData: () =>
-    request<{ reset: boolean; dashboard: DashboardState }>(
+  async resetAllData(profileId: string, profileRevision: number): Promise<ResetResult> {
+    const result = await request<ResetResult>(
       'POST',
       '/api/privacy/reset',
-      ['reset', 'dashboard'],
-      { confirm: true },
-    ),
+      ['reset', 'scope', 'dashboard'],
+      {
+        body: { confirm: true, profileId, profileRevision },
+        profile: { profileId, profileRevision },
+      },
+    );
+    trackDashboard(result.dashboard);
+    return result;
+  },
 
   research: (obstacle: string, distressMode: boolean) =>
     request<ExaResearchResult>(
       'POST',
       '/api/research',
       ['citations', 'evidenceSummary', 'uncertaintyNote', 'sourceMode'],
-      { obstacle, distressMode },
+      { body: { obstacle, distressMode } },
     ),
 
   findBedtimeContent: (interest: string, kind: BedtimeContentResult['kind'] | 'any') =>
@@ -199,39 +294,58 @@ export const api = {
       'POST',
       '/api/bedtime-content',
       ['kind', 'title', 'body', 'sourceMode', 'rightsNote'],
-      { interest: interest || undefined, kind },
+      { body: { interest: interest || undefined, kind } },
     ),
 
-  sendCoachMessage: (input: CoachMessageInput) =>
-    request<CoachMessageResult>(
+  async sendCoachMessage(input: CoachMessageInput): Promise<CoachMessageResult> {
+    const result = await request<CoachMessageResult>(
       'POST',
       '/api/coach/message',
-      ['turn', 'capturedIdea', 'suggestedAction', 'history'],
-      input,
-      GENERATION_TIMEOUT_MS,
-    ),
+      [
+        'turn',
+        'capturedIdea',
+        'suggestedAction',
+        'history',
+        'safetyNotice',
+        'providerError',
+        'profileId',
+        'profileRevision',
+      ],
+      { body: input, timeoutMs: GENERATION_TIMEOUT_MS },
+    );
+    // A late reply must not point later writes back at a profile the page has left.
+    if (result.profileId === displayedProfile?.profileId) {
+      setProfileContext(result.profileId, result.profileRevision);
+    }
+    return result;
+  },
 
   requestLullaby: (input: LullabyRequestInput) =>
     request<LullabyResult>(
       'POST',
       '/api/lullaby',
       ['verses', 'introLine', 'closingLine', 'audioUrl', 'timerSeconds'],
-      input,
-      GENERATION_TIMEOUT_MS,
+      { body: input, timeoutMs: GENERATION_TIMEOUT_MS },
     ),
 
-  showDemoStep: (step: DemoStepNumber) =>
-    request<DemoStepResponse>(
+  async showDemoStep(step: DemoStepNumber): Promise<DemoStepResponse> {
+    const response = await request<DemoStepResponse>(
       'POST',
       '/api/demo/step',
       ['beat', 'dashboard', 'coachResult', 'researchResult', 'bedtimeResult'],
-      { step },
-      GENERATION_TIMEOUT_MS,
-    ),
+      { body: { step }, timeoutMs: GENERATION_TIMEOUT_MS },
+    );
+    trackDashboard(response.dashboard);
+    return response;
+  },
 
-  exitDemo: () =>
-    request<{ exited: boolean; dashboard: DashboardState }>('POST', '/api/demo/exit', [
-      'exited',
-      'dashboard',
-    ]),
+  async exitDemo(): Promise<{ exited: boolean; dashboard: DashboardState }> {
+    const response = await request<{ exited: boolean; dashboard: DashboardState }>(
+      'POST',
+      '/api/demo/exit',
+      ['exited', 'dashboard'],
+    );
+    trackDashboard(response.dashboard);
+    return response;
+  },
 };

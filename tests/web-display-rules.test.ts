@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import type { CheckInFeedback, SleepReport } from '../src/domain/types.ts';
+import type { CheckInFeedback, CoachTurn, SleepReport } from '../src/domain/types.ts';
 import {
   allowsMareCameo,
   calendarDateIn,
   clockTimeIn,
+  isAcuteCrisis,
   isDistressed,
   resolveNightMode,
 } from '../src/web/display-rules.ts';
@@ -62,6 +63,15 @@ describe('empathy rules', () => {
     expect(isDistressed(report('ai_rabbit_hole'), feedback('compassionate'))).toBe(true);
     expect(isDistressed(report('ai_rabbit_hole'), feedback('playful'))).toBe(false);
     expect(isDistressed(undefined, null)).toBe(false);
+  });
+
+  test('a crisis lasts only until the next ordinary reply', () => {
+    const turn = (role: CoachTurn['role'], distressLevel: CoachTurn['distressLevel']) =>
+      ({ role, distressLevel }) as CoachTurn;
+    const crisis = turn('assistant', 'acute_crisis');
+    expect(isAcuteCrisis([])).toBe(false);
+    expect(isAcuteCrisis([crisis, turn('user', 'none')])).toBe(true);
+    expect(isAcuteCrisis([crisis, turn('assistant', 'elevated_support')])).toBe(false);
   });
 
   test('the Mare is suppressed by distress, a quiet closure or playful mode being off', () => {

@@ -2,28 +2,33 @@
 
 **An AI sleep agent that wants you to stop using AI and go to sleep.**
 
-Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three live **Sprites connectors**: **OpenAI (`gpt-6.1-terra`)**, **Exa**, and **Speechify (`simba-3.2`)**.
+Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three **Sprites connectors**: **OpenAI** (Responses API), **Exa**, and **Speechify** (`simba-3.2`).
 
 > _Sleep well and become a proud centaur. Stay up until 3 a.m. supervising coding agents and become a reverse centaur: a human body with a horse's head._
 
 ## What It Does
 
 - **Deterministic 5-Stage Living Avatar:** A continuous internal score (`0.00–100.00`) maps deterministically across five custom-illustrated SVG stages — _Reverse Centaur_, _Horse-Headed Apprentice_, _Human_, _Centaur in Training_, and _True Centaur_ — with reversible rolling recovery, exact per-night explanations, and an opt-in Hack-mas _Festive Stable Sweater_ toggle.
-- **Affectionate Stablekeeper Coach & Midnight Idea Inbox:** Helps park unfinished coding-agent tasks, captures 2 a.m. startup ideas with one next step for morning, and firmly closes the conversation instead of inviting a midnight brainstorming rabbit hole.
+- **Affectionate Stablekeeper Coach & Midnight Idea Inbox:** An OpenAI agent that can look up sleep research, park a 2 a.m. idea with one next step for morning, fetch quiet bedtime reading and offer Operation Lullaby. By day it helps review the inbox and plan the evening; at night it winds the conversation down instead of inviting a brainstorming rabbit hole. Each reply is labelled with who wrote it.
 - **Compassion Over Blame:** Poor sleep always moves the avatar regardless of cause (including involuntary insomnia, illness, or family emergencies), while the Stablekeeper switches deterministically to warm, blame-free support, suppresses jokes and cameos, and suggests real-world professional support when sleep difficulty persists.
-- **Exa-Backed Sleep Research & Bedtime Companion (Fly Sprites Connector):** Discovers Fly's Exa gateway via `http://sprite.internal/v1/gateway/list` (zero API keys inside the Sprite) to retrieve reputable clinical/public-health sleep guidance with verified citations and calming bedtime reading. Retrieved pages are treated strictly as untrusted data.
+- **Real Help When It Matters:** A message describing immediate danger gets brief, calm guidance to seek emergency or crisis support, with no jokes, cameos or lullaby. If OpenAI cannot answer such a message, a clearly labelled offline safety response is shown instead. Ordinary poor sleep is never treated as an emergency.
+- **Exa-Backed Sleep Research & Bedtime Companion:** Retrieves reputable clinical and public-health sleep guidance with citations, and calming bedtime reading. Retrieved pages are treated strictly as untrusted data.
 - **Chief Safety Mare Cameos:** Occasional brief satirical appearances by an overly serious fictional equine adviser (always immediately overruled by the Stablekeeper; never blocks research, help, or rest; hard-suppressed during distress, muted mode, or wind-down closure).
-- **Operation Lullaby (Speechify.ai TTS via Fly Sprites Connector + Fallback):** Consented dark full-viewport wind-down overlay with original verses, optional **Speechify.ai** narration (`simba-3.2`, voice `alec`, disk-cached so replays consume zero extra characters), gentle synthesized music-box chimes fallback, 35% default volume, sleep timer, immediate stop, smooth fade-out, and complete text-only support.
-- **Isolated 8-Step Interactive Demo Tour:** Built-in labeled `"Simulated Demo Data"` showcase walking through the full arc without touching or overwriting local user data.
+- **Operation Lullaby:** A consented, dark, full-screen wind-down with original verses, optional **Speechify** narration (voice `alec`, cached on disk so replays use no extra characters), 35% default volume, sleep timer, immediate stop, fade-out, and complete text-only support.
+- **Guided 8-Step Demo Tour:** A `"Simulated Demo Data"` showcase of the full arc. It runs entirely on scripted content and a pre-recorded Speechify lullaby, making no OpenAI, Exa or Speechify calls. Each browser session gets its own demo profile, which never reads or changes your personal data and can be reset on its own.
+
+### When a provider is unavailable
+
+There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the idea inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby shows the error and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
 
 ## Architecture
 
 - **Runtime:** Single Bun TypeScript server (`src/main.ts`, `Bun.serve`, default port `8080`, `0.0.0.0`) bundling the TypeScript browser UI (`src/web/app.ts`) on startup.
 - **Persistence:** Local SQLite (`bun:sqlite`, WAL mode) on the Sprite's persistent filesystem (`RCPP_DB_PATH`, default `./data/rcpp.sqlite`), surviving Sprite sleep and restart.
-- **Zero-Key Sprites Connectors:**
-  - **OpenAI** (`src/integrations/openai.ts`): Discovers `provider: "openai"` via `http://sprite.internal/v1/gateway/list` (Sprites 2) or `https://api.sprites.dev/v1/gateway/list` (Sprites 1), strictly allowlisted to **`gpt-6.1-terra`** with structured JSON outputs, safety/tone validation, and full local Stablekeeper fallback when offline.
-  - **Exa** (`src/integrations/exa.ts`): Discovers `provider: "exa"` via the Sprites gateway, calling `POST /search` and `POST /contents` with sanitized topical keywords, domain filtering, rate limiting, and SQLite public-evidence caching.
-  - **Speechify** (`src/integrations/speechify.ts`): Discovers `provider: "speechify"` via the Sprites gateway, calling `POST /v1/audio/speech` with ONLY the fixed fictional Operation Lullaby script (`simba-3.2`, voice `alec`), caching MP3 audio under `data/audio/`.
+- **Zero-Key Sprites Connectors:** Each provider is discovered through the Sprites gateway, so no API keys live in the Sprite.
+  - **OpenAI** (`src/integrations/openai.ts`): Calls `POST /v1/responses` with validated function tools. The model and reasoning effort are configurable (`OPENAI_MODEL`, default `gpt-6.1-terra`; `OPENAI_REASONING_EFFORT`, default `low`).
+  - **Exa** (`src/integrations/exa.ts`): Calls `POST /search` and `POST /contents` with sanitized topical keywords, domain filtering, rate limiting, and SQLite public-evidence caching.
+  - **Speechify** (`src/integrations/speechify.ts`): Calls `POST /v1/audio/speech` with only the fixed fictional Operation Lullaby script (`simba-3.2`, voice `alec`), caching MP3 audio under `data/audio/`.
 
 ## Local Development
 
@@ -40,25 +45,28 @@ Open `http://localhost:8080`.
 
 - `bun run start` — run the server on `PORT` (default `8080`)
 - `bun run dev` — run with file watching
-- `bun run test` — run unit, integration, progression, audio, and UI tests
+- `bun run test` — run unit, integration, progression, audio, and UI tests (no provider accounts needed)
 - `bun run lint` — lint with Biome (`--error-on-warnings`)
 - `bun run fmt` / `bun run fmt:check` — format / check formatting with Biome
 - `bun run check` — strict TypeScript type-checking (`tsc --noEmit`)
 
-### Optional Local Environment Variables
-
-When running inside a Fly.io Sprite with granted connectors, no API keys are needed. For local development outside a Sprite:
+### Optional Environment Variables
 
 - `PORT` — HTTP port (default `8080`)
 - `RCPP_DB_PATH` — SQLite file path (default `./data/rcpp.sqlite`)
-- `OPENAI_GATEWAY_BASE_URL` or `OPENAI_API_KEY` — optional OpenAI endpoint/key (model strictly restricted to `gpt-6.1-terra`)
+- `OPENAI_MODEL` — OpenAI model (default `gpt-6.1-terra`)
+- `OPENAI_REASONING_EFFORT` — `none`, `low` (default), `medium`, `high`, `xhigh` or `max`
+
+Inside a Fly.io Sprite with granted connectors, no API keys are needed. For local development outside a Sprite:
+
+- `OPENAI_GATEWAY_BASE_URL` or `OPENAI_API_KEY` — optional OpenAI endpoint/key
 - `EXA_GATEWAY_BASE_URL` or `EXA_API_KEY` — optional Exa endpoint/key
 - `SPEECHIFY_GATEWAY_BASE_URL` or `SPEECHIFY_API_KEY` — optional Speechify endpoint/key (`SPEECHIFY_MODEL` default `simba-3.2`, `SPEECHIFY_VOICE_ID` default `alec`)
 
 ## Deploying to Fly.io Sprites (Sprites 2)
 
 1. Authenticate with Fly (`fly auth login`).
-2. In the Fly.io dashboard (`Sprites → Connectors`), add your **Exa** (and optional **Speechify** / **Gemini**) BYOK connections and grant access to your Sprite name prefix (e.g., `rccp-`).
+2. In the Fly.io dashboard (`Sprites → Connectors`), add your **OpenAI**, **Exa** and **Speechify** BYOK connections and grant access to your Sprite name prefix (e.g., `rccp-`).
 3. Create the Sprite and deploy:
 
 ```sh
@@ -71,5 +79,7 @@ The script syncs the app to `/home/sprite/app`, stores SQLite and cached lullaby
 ## Privacy & Safety Notes
 
 - This is a humorous personal sleep companion, **not** a clinical tool, diagnostic aid, or medical treatment. Repeated sleep difficulty surfaces a plain recommendation to consult a doctor or sleep specialist.
-- Single-user architecture: keep your personal Sprite URL private (`auth: sprite`) and use only synthetic data in public demos.
-- Exa queries send only sanitized topical keywords (no names or personal notes). Speechify TTS receives only the fixed fictional lullaby script. Memories can be inspected, edited, or deleted and all stored data can be wiped cleanly via the in-app **Privacy & data** drawer.
+- Single-user architecture: everyone who can open the app shares one personal profile, so keep your Sprite URL private (`auth: sprite`) and use only synthetic data in public demos.
+- The coach sends your message and limited coaching context, including editable memories and a summary of recent sleep, to OpenAI. Leave identifying details out of messages and memories.
+- Exa queries send only sanitized topical keywords (no names or personal notes). Speechify receives only the fixed fictional lullaby script.
+- Memories can be inspected, edited, or deleted, and all personal data can be erased from the in-app **Privacy & data** dialog. During the demo, that dialog resets only the simulated session.

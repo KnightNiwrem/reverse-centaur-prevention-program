@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import type {
   CheckInFeedback,
+  CoachMessageResult,
   CoachTurn,
   DashboardState,
   DemoBeatInfo,
@@ -9,15 +10,17 @@ import type {
   MareCameo,
   SleepReport,
 } from '../src/domain/types.ts';
-import { createClientRequestIds } from '../src/web/api.ts';
+import { ApiError, api, createClientRequestIds } from '../src/web/api.ts';
 import { formatLocalDate } from '../src/web/format.ts';
 import type { ViewModel } from '../src/web/view.ts';
 import { createAvatarHero } from '../src/web/views/avatar-hero.ts';
 import { createCheckInDrafts, createCheckInView } from '../src/web/views/check-in.ts';
 import { COACH_SCENARIOS, createCoachView } from '../src/web/views/coach.ts';
 import { createDemoBar } from '../src/web/views/demo-bar.ts';
+import { createCompanion } from '../src/web/views/companion.ts';
 import { createIdeaInbox } from '../src/web/views/idea-inbox.ts';
 import { createLullabyOverlay, LULLABY_VOLUME } from '../src/web/views/lullaby-overlay.ts';
+import { createMemoryPrivacyView } from '../src/web/views/memory-privacy.ts';
 import { createTopBar } from '../src/web/views/top-bar.ts';
 import {
   FakeElement,
@@ -39,6 +42,7 @@ beforeAll(() => {
 afterAll(() => restoreDom());
 afterEach(() => {
   globalThis.fetch = realFetch;
+  api.onProfileChanged(() => {});
   FakeElement.playResult = () => Promise.resolve();
 });
 
@@ -46,6 +50,7 @@ interface SentRequest {
   method: string;
   path: string;
   body: Record<string, unknown>;
+  headers: Record<string, string>;
 }
 
 /** Answers each request with `reply`; an `Error` reply imitates a lost connection. */
@@ -56,16 +61,20 @@ function serve(reply: (request: SentRequest) => unknown): SentRequest[] {
       method: init.method ?? 'GET',
       path,
       body: init.body ? JSON.parse(String(init.body)) : {},
+      headers: init.headers as Record<string, string>,
     };
     sent.push(request);
     const payload = reply(request);
     if (payload instanceof Error) {
       throw payload;
     }
-    return Response.json(payload);
+    return payload instanceof Response ? payload : Response.json(payload);
   }) as typeof fetch;
   return sent;
 }
+
+const failure = (status: number, code: string, message: string) =>
+  Response.json({ error: { code, message } }, { status });
 
 const TODAY = '2026-12-27';
 const YESTERDAY = '2026-12-26';
@@ -114,11 +123,22 @@ function model(change: ModelChange = {}): ViewModel {
         totalReports: 2,
       },
       coachHistory: [],
+      recentReports: [],
       ideas: [],
+      profileRevision: 1,
+      memories: [],
       connectors: {
         exa: { mode: 'fallback_offline', detail: '' },
-        llm: { configured: false, detail: '' },
+        llm: {
+          mode: 'unavailable',
+          configured: false,
+          model: null,
+          reasoningEffort: null,
+          detail: '',
+        },
+        tts: { mode: 'unavailable', configured: false, detail: '' },
       },
+      privacy: { storageLocation: '', outboundExaPolicy: '', outboundLlmPolicy: '' },
       demoActive: false,
       demoStep: null,
       demoScenarioLabel: null,
@@ -375,6 +395,23 @@ const CAMEO: MareCameo = {
   stablekeeperOverrule: 'Overruled.',
 };
 
+function reply(change: Partial<CoachMessageResult> = {}): CoachMessageResult {
+  return {
+    turn: turn('9'),
+    capturedIdea: null,
+    research: null,
+    bedtimeContent: null,
+    suggestedAction: 'none',
+    fallbackNotice: null,
+    safetyNotice: null,
+    providerError: null,
+    history: [turn('9')],
+    profileId: 'local',
+    profileRevision: 1,
+    ...change,
+  };
+}
+
 function turn(id: string, change: Partial<CoachTurn> = {}): CoachTurn {
   return {
     id,
@@ -382,7 +419,9 @@ function turn(id: string, change: Partial<CoachTurn> = {}): CoachTurn {
     role: 'assistant',
     content: `reply ${id}`,
     mode: 'auto',
-    sourceMode: 'fallback_offline',
+    sourceMode: 'sprites_gateway',
+    providerModel: 'gpt-6.1-terra',
+    distressLevel: 'none',
     tone: 'playful',
     capturedIdeaId: null,
     offerLullaby: false,
@@ -417,7 +456,7 @@ describe('coach card', () => {
     expect(findByClass(view.element, 'badge-saved')[0].textContent).toContain(
       'Saved to Morning Inbox',
     );
-    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('Local Stablekeeper');
+    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('OpenAI · gpt-6.1-terra');
     findButton(view.element, 'Authorize Operation Lullaby').click();
     expect(opened()).toBe(1);
   });
@@ -431,7 +470,6 @@ describe('coach card', () => {
     expect(cameos({ quietClosure: true })).toBe(0);
     expect(cameos({ dashboard: { profile: { playfulMode: false } as never } })).toBe(0);
     const { view } = coachWith(history);
-    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('Live AI Coach');
     view.render(model({ quietClosure: true, dashboard: { coachHistory: history } }));
     expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
   });
@@ -439,20 +477,10 @@ describe('coach card', () => {
   test('a scenario chip sends once per tap and a retry keeps its request id', async () => {
     let online = false;
     const sent = serve(() =>
-      online
-        ? {
-            turn: turn('9'),
-            capturedIdea: null,
-            research: null,
-            bedtimeContent: null,
-            suggestedAction: 'operation_lullaby',
-            fallbackNotice: null,
-            history: [turn('9')],
-          }
-        : new Error('offline'),
+      online ? reply({ suggestedAction: 'operation_lullaby' }) : new Error('offline'),
     );
     const { view } = coachWith([], { nightMode: true });
-    const chip = findButton(view.element, COACH_SCENARIOS[1]);
+    const chip = findButton(view.element, COACH_SCENARIOS.night[1]);
     chip.click();
     chip.click();
     await settled();
@@ -461,13 +489,104 @@ describe('coach card', () => {
     await settled();
     expect(sent).toHaveLength(2);
     expect(sent[0].body).toMatchObject({
-      message: COACH_SCENARIOS[1],
+      message: COACH_SCENARIOS.night[1],
       mode: 'wind_down',
       nightMode: true,
     });
     expect(sent[1].body.clientRequestId).toBe(sent[0].body.clientRequestId);
     view.render(model({ dashboard: { coachHistory: [turn('9')] } }));
     expect(findButton(view.element, 'Authorize Operation Lullaby')).toBeDefined();
+  });
+
+  const badge = (history: CoachTurn[], dashboard: Partial<DashboardState> = {}) =>
+    findByClass(coachWith(history, { dashboard }).view.element, 'coach-source')[0].textContent;
+
+  const openAiReady = {
+    connectors: {
+      llm: { mode: 'sprites_gateway', configured: true, model: 'gpt-6.1-terra' },
+    },
+  } as unknown as Partial<DashboardState>;
+
+  test('the badge names who wrote the latest reply, not merely what is configured', () => {
+    expect(badge([turn('1', { sourceMode: 'direct_api', providerModel: 'gpt-next' })])).toBe(
+      'OpenAI · gpt-next',
+    );
+    expect(badge([turn('1', { providerModel: null })])).toBe('OpenAI · gpt-6.1-terra');
+    expect(badge([turn('1', { sourceMode: 'demo_scripted' })], openAiReady)).toBe('Scripted Demo');
+    expect(badge([turn('1', { sourceMode: 'deterministic_safety' })], openAiReady)).toBe(
+      'Safety Guidance (Offline)',
+    );
+    expect(badge([], openAiReady)).toBe('OpenAI Ready · gpt-6.1-terra');
+    expect(badge([], { ...openAiReady, demoActive: true })).toBe('Scripted Demo');
+    expect(badge([])).toBe('OpenAI Unavailable');
+    expect(badge([turn('1', { role: 'user', sourceMode: 'user_input' })])).toBe(
+      'OpenAI Unavailable',
+    );
+  });
+
+  test('a failed reply shows the server error, adds no turn and keeps the controls usable', async () => {
+    serve(() => failure(502, 'coach_provider_error', 'OpenAI could not complete that reply.'));
+    const { view } = coachWith([turn('1')]);
+    const [input] = findAll(view.element, 'input');
+    type(input, 'Still awake');
+    findAll(view.element, 'form')[0].dispatch('submit');
+    await settled();
+    const status = findByClass(view.element, 'status-line')[0];
+    expect(status.textContent).toBe('OpenAI could not complete that reply.');
+    expect(status.dataset.tone).toBe('error');
+    expect(findByClass(view.element, 'coach-turn')).toHaveLength(1);
+    expect(input.value).toBe('Still awake');
+    expect(findButton(view.element, 'Send').disabled).toBe(false);
+  });
+
+  test('immediate danger shows safety guidance, with no Mare, lullaby or sleep referral', () => {
+    const crisis = turn('9', {
+      sourceMode: 'deterministic_safety',
+      providerModel: null,
+      distressLevel: 'acute_crisis',
+      cameo: CAMEO,
+      offerLullaby: true,
+      recommendProfessionalSupport: true,
+    });
+    const { view } = coachWith([]);
+    view.showReply(
+      reply({
+        turn: crisis,
+        suggestedAction: 'urgent_support',
+        safetyNotice: 'Call your local emergency number now.',
+        providerError: 'OpenAI is unavailable.',
+      }),
+    );
+    view.render(model({ dashboard: { coachHistory: [crisis] } }));
+    const [alert] = findByClass(view.element, 'safety-notice');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Call your local emergency number now.');
+    expect(alert.textContent).toContain('OpenAI is unavailable.');
+    expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
+    expect(findByClass(view.element, 'support-note')).toHaveLength(0);
+    expect(() => findButton(view.element, 'Authorize Operation Lullaby')).toThrow();
+
+    const companion = createCompanion({ openLullaby: () => {} });
+    companion.render(model({ dashboard: { coachHistory: [crisis] } }));
+    expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(true);
+    companion.render(model({ dashboard: { coachHistory: [crisis, turn('10')] } }));
+    expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(false);
+  });
+
+  test('offers daytime scenarios by day and wind-down scenarios at night', async () => {
+    const sent = serve(() => reply());
+    const { view } = coachWith([]);
+    const chips = () => findByClass(view.element, 'chip-button').map((chip) => chip.textContent);
+    const placeholder = () => findAll(view.element, 'input')[0].getAttribute('placeholder');
+    expect(chips()).toEqual(COACH_SCENARIOS.day);
+    expect(placeholder()).toBe('Ask about sleep, habits, or your Morning Inbox');
+    findButton(view.element, 'Review my Morning Inbox').click();
+    await settled();
+    expect(sent[0].body).toMatchObject({ mode: 'auto', nightMode: false });
+
+    view.render(model({ nightMode: true }));
+    expect(chips()).toEqual(COACH_SCENARIOS.night);
+    expect(placeholder()).toBe('What is keeping you up?');
   });
 });
 
@@ -478,7 +597,7 @@ const LULLABY: LullabyResult = {
   closingLine: 'Sleep now.',
   verses: ['Hush, little linter.', 'Rest, small build.'],
   audioUrl: '/api/audio/lullaby-1',
-  audioSource: 'gentle_chimes',
+  audioSource: 'speechify_tts',
   durationSeconds: 24,
   defaultVolume: 0.35,
   timerSeconds: 90,
@@ -491,8 +610,10 @@ describe('Operation Lullaby overlay', () => {
     let now = 0;
     let tick: (() => void) | null = null;
     const activity: boolean[] = [];
+    let refreshes = 0;
     const view = createLullabyOverlay({
       onActiveChange: (active) => activity.push(active),
+      onRefreshView: () => (refreshes += 1),
       clock: {
         now: () => now,
         every(_, run) {
@@ -506,6 +627,7 @@ describe('Operation Lullaby overlay', () => {
     return {
       view,
       activity,
+      refreshes: () => refreshes,
       ticking: () => tick !== null,
       advance(seconds: number) {
         now += seconds * 1000;
@@ -581,6 +703,66 @@ describe('Operation Lullaby overlay', () => {
     expect(lullaby.text()).toContain('Your browser kept the audio off.');
     expect(lullaby.text()).toContain('Rest, small build.');
     expect(lullaby.ticking()).toBe(true);
+  });
+
+  const speechFailure = () =>
+    failure(503, 'speechify_unavailable', 'Speechify narration is not available.');
+
+  test('a narration failure is reported, and quiet text is one click away', async () => {
+    const sent = serve(({ body }) =>
+      body.includeAudio ? speechFailure() : { ...LULLABY, audioUrl: null },
+    );
+    const lullaby = overlay();
+    await lullaby.begin('Begin with soft audio');
+    const alert = findAll(lullaby.view.element, 'p').find(
+      (paragraph) => paragraph.getAttribute('role') === 'alert',
+    );
+    expect(alert?.textContent).toBe('Speechify narration is not available.');
+    expect(lullaby.audio()).toBeUndefined();
+    expect(lullaby.text()).not.toContain('Hush, little linter.');
+    findButton(lullaby.view.element, 'Continue in quiet text mode').click();
+    await settled();
+    expect(sent.map(({ body }) => body.includeAudio)).toEqual([true, false]);
+    expect(lullaby.text()).toContain('Hush, little linter.');
+  });
+
+  test('a narration failure can be dismissed, and a text failure offers nothing to retry', async () => {
+    serve(speechFailure);
+    const lullaby = overlay();
+    await lullaby.begin('Begin with soft audio');
+    findButton(lullaby.view.element, 'Dismiss').click();
+    expect(lullaby.view.active).toBe(false);
+
+    await lullaby.begin('Quiet text only');
+    expect(findAll(lullaby.view.element, 'button').map((button) => button.textContent)).toEqual([
+      'Dismiss',
+    ]);
+  });
+
+  test('an out-of-date profile offers a refresh instead of another attempt', async () => {
+    serve(() =>
+      failure(409, 'profile_changed', 'The active profile changed. Refresh the page to continue.'),
+    );
+    const lullaby = overlay();
+    await lullaby.begin('Begin with soft audio');
+    expect(lullaby.text()).toContain('Refresh the page to continue.');
+    findButton(lullaby.view.element, 'Refresh view').click();
+    expect(lullaby.refreshes()).toBe(1);
+    expect(lullaby.view.active).toBe(false);
+  });
+
+  test('plays the demo recording, and nothing from an untrusted address', async () => {
+    let audioUrl = '/demo-lullaby.mp3';
+    serve(() => ({ ...LULLABY, audioUrl, audioSource: 'demo_audio' }));
+    const lullaby = overlay();
+    await lullaby.begin('Begin with soft audio');
+    expect(lullaby.audio().getAttribute('src')).toBe('/demo-lullaby.mp3');
+    lullaby.view.close();
+
+    audioUrl = 'https://example.org/demo-lullaby.mp3';
+    await lullaby.begin('Begin with soft audio');
+    expect(lullaby.audio()).toBeUndefined();
+    expect(lullaby.text()).toContain('No audio is available tonight.');
   });
 
   test('stop releases the audio, and a late reply cannot reopen a closed session', async () => {
@@ -675,5 +857,172 @@ describe('demo showcase bar', () => {
     await settled();
     expect(sent.at(-1)).toMatchObject({ method: 'POST', path: '/api/demo/exit' });
     expect(fake(bar.element).hidden).toBe(true);
+  });
+});
+
+describe('profile-bound writes', () => {
+  const dashboardAt = (id: string, profileRevision: number) =>
+    model({ dashboard: { profile: { id } as never, profileRevision } }).dashboard;
+  const bound = (profileId: string, revision: number) => ({
+    'X-RCPP-Profile-Id': profileId,
+    'X-RCPP-Profile-Revision': String(revision),
+  });
+  const changed = () => failure(409, 'profile_changed', 'The active profile changed.');
+
+  test('every write names the profile on screen, but entering and leaving the demo do not', async () => {
+    const sent = serve(({ path }) =>
+      path === '/api/dashboard'
+        ? dashboardAt('local', 3)
+        : path === '/api/demo/step'
+          ? {
+              beat: {},
+              dashboard: dashboardAt('demo:a', 4),
+              coachResult: null,
+              researchResult: null,
+              bedtimeResult: null,
+            }
+          : path === '/api/demo/exit'
+            ? { exited: true, dashboard: dashboardAt('local', 5) }
+            : { deleted: true },
+    );
+    await api.getDashboard();
+    await api.deleteIdea('one');
+    await api.showDemoStep(1);
+    await api.deleteMemory('two');
+    await api.exitDemo();
+    await api.deleteCheckIn(TODAY);
+
+    expect(sent[1].headers).toMatchObject(bound('local', 3));
+    expect(sent[2].headers).not.toHaveProperty('X-RCPP-Profile-Id');
+    expect(sent[3].headers).toMatchObject(bound('demo:a', 4));
+    expect(sent[4].headers).not.toHaveProperty('X-RCPP-Profile-Id');
+    expect(sent[5].headers).toMatchObject(bound('local', 5));
+  });
+
+  test('a late coach reply does not point writes back at the profile it came from', async () => {
+    const sent = serve(({ path }) =>
+      path === '/api/coach/message'
+        ? reply({ profileId: 'demo:a', profileRevision: 4 })
+        : { deleted: true },
+    );
+    api.setProfileContext('local', 5);
+    await api.sendCoachMessage({ message: 'hello' });
+    await api.deleteIdea('one');
+    expect(sent[1].headers).toMatchObject(bound('local', 5));
+  });
+
+  test('reset confirms the profile in the body and headers, then follows the new revision', async () => {
+    const sent = serve(({ path }) =>
+      path === '/api/privacy/reset'
+        ? { reset: true, scope: 'demo', dashboard: dashboardAt('demo:a', 8) }
+        : { deleted: true },
+    );
+    api.setProfileContext('local', 2);
+    await api.resetAllData('demo:a', 7);
+    await api.deleteIdea('one');
+    expect(sent[0].body).toEqual({ confirm: true, profileId: 'demo:a', profileRevision: 7 });
+    expect(sent[0].headers).toMatchObject(bound('demo:a', 7));
+    expect(sent[1].headers).toMatchObject(bound('demo:a', 8));
+  });
+
+  test('a refused write reports the profile change once, with its code and status', async () => {
+    serve(changed);
+    let warnings = 0;
+    api.onProfileChanged(() => (warnings += 1));
+    api.setProfileContext('local', 1);
+    const error = await api.deleteIdea('one').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ code: 'profile_changed', status: 409 });
+    expect(warnings).toBe(1);
+  });
+
+  test('no warning for a refused write once the page has already moved on', async () => {
+    serve(changed);
+    let warnings = 0;
+    api.onProfileChanged(() => (warnings += 1));
+    api.setProfileContext('demo:a', 4);
+    const late = api.sendCoachMessage({ message: 'hello' }).catch(() => {});
+    api.setProfileContext('local', 5);
+    await late;
+    expect(warnings).toBe(0);
+  });
+
+  test('errors without a server explanation still carry a code and status', async () => {
+    serve(() => new Response('bad gateway', { status: 502 }));
+    expect(await api.getDashboard().catch((caught: unknown) => caught)).toMatchObject({
+      code: 'unknown_error',
+      status: 502,
+    });
+    serve(() => new Error('offline'));
+    expect(await api.getDashboard().catch((caught: unknown) => caught)).toMatchObject({
+      code: 'network_error',
+      status: 0,
+    });
+  });
+});
+
+describe('memory and privacy dialog', () => {
+  function privacyDialog(dashboard: Partial<DashboardState>) {
+    const resets: string[] = [];
+    const view = createMemoryPrivacyView({
+      onChanged: async () => {},
+      async onReset({ scope }) {
+        resets.push(scope);
+      },
+    });
+    view.render(model({ dashboard }));
+    return { view, resets, text: () => fake(view.element).textContent };
+  }
+
+  test('in the demo, the reset is labelled and sent as demo-only', async () => {
+    const dashboard = {
+      demoActive: true,
+      profile: { id: 'demo:a' } as never,
+      profileRevision: 6,
+    };
+    const sent = serve(() => ({
+      reset: true,
+      scope: 'demo',
+      dashboard: model({ dashboard }).dashboard,
+    }));
+    const { view, resets, text } = privacyDialog(dashboard);
+    expect(text()).toContain('Reset simulated demo data');
+    expect(text()).toContain(
+      'Clears only this simulated demo session. Your personal sleep data is never touched.',
+    );
+    expect(text()).toContain('I understand, reset this demo session');
+    expect(text()).not.toContain('erase all of my data');
+
+    const reset = findButton(view.element, 'Reset Demo Data');
+    expect(reset.disabled).toBe(true);
+    const confirmation = findAll(view.element, 'input').find(
+      (input) => input.getAttribute('type') === 'checkbox',
+    ) as FakeElement;
+    confirmation.checked = true;
+    confirmation.dispatch('change');
+    reset.click();
+    await settled();
+    expect(sent[0].body).toEqual({ confirm: true, profileId: 'demo:a', profileRevision: 6 });
+    expect(resets).toEqual(['demo']);
+  });
+
+  test('outside the demo, it warns that personal data goes, and reports connectors truthfully', () => {
+    const offline = privacyDialog({});
+    expect(offline.text()).toContain('Erase personal data');
+    expect(findButton(offline.view.element, 'Reset All Personal Data')).toBeDefined();
+    expect(offline.text()).toContain('OpenAI connectionNot connected.');
+    expect(offline.text()).toContain('Narration voiceNot connected.');
+
+    const connected = privacyDialog({
+      connectors: {
+        exa: { mode: 'sprites_gateway', detail: '' },
+        llm: { configured: true, model: 'gpt-6.1-terra', reasoningEffort: 'low', detail: '' },
+        tts: { configured: true, detail: '' },
+      } as never,
+    });
+    expect(connected.text()).toContain(
+      'OpenAI Responses API (gpt-6.1-terra, low reasoning effort).',
+    );
+    expect(connected.text()).toContain('Narration voiceConnected.');
   });
 });

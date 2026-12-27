@@ -23,11 +23,26 @@ export type NightModePreference = 'auto' | 'day' | 'night';
 
 export type IdeaStatus = 'inbox' | 'reviewed' | 'done';
 
-export type ConnectorSourceMode = 'sprites_gateway' | 'direct_api' | 'fallback_offline';
+export type ConnectorSourceMode =
+  | 'sprites_gateway'
+  | 'direct_api'
+  | 'fallback_offline'
+  | 'demo_scripted';
+
+export type CoachSourceMode =
+  | 'sprites_gateway'
+  | 'direct_api'
+  | 'demo_scripted'
+  | 'deterministic_safety'
+  | 'user_input';
+
+export type ProviderConnectionMode = 'sprites_gateway' | 'direct_api' | 'unavailable';
 
 export type CoachMode = 'auto' | 'wind_down' | 'morning' | 'bedtime_companion';
 
-export type AudioSourceKind = 'speechify_tts' | 'gemini_tts' | 'gentle_chimes' | 'text_only';
+export type AudioSourceKind = 'speechify_tts' | 'demo_audio' | 'text_only';
+
+export type DistressLevel = 'none' | 'elevated_support' | 'acute_crisis';
 
 export type DemoStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
@@ -226,8 +241,10 @@ export interface CoachTurn {
   role: 'user' | 'assistant';
   content: string;
   mode: CoachMode;
-  sourceMode: ConnectorSourceMode;
+  sourceMode: CoachSourceMode;
+  providerModel: string | null;
   tone: SupportTone;
+  distressLevel: DistressLevel;
   capturedIdeaId: string | null;
   offerLullaby: boolean;
   recommendProfessionalSupport: boolean;
@@ -240,9 +257,19 @@ export interface CoachMessageResult {
   capturedIdea: CapturedIdea | null;
   research: ExaResearchResult | null;
   bedtimeContent: BedtimeContentResult | null;
-  suggestedAction: 'park_idea' | 'bedtime_companion' | 'operation_lullaby' | 'goodnight' | 'none';
+  suggestedAction:
+    | 'park_idea'
+    | 'bedtime_companion'
+    | 'operation_lullaby'
+    | 'goodnight'
+    | 'urgent_support'
+    | 'none';
   fallbackNotice: string | null;
+  safetyNotice: string | null;
+  providerError: string | null;
   history: CoachTurn[];
+  profileId: string;
+  profileRevision: number;
 }
 
 export interface LullabyRequestInput {
@@ -294,11 +321,14 @@ export interface ConnectorStatusSummary {
     detail: string;
   };
   llm: {
-    mode: ConnectorSourceMode;
+    mode: ProviderConnectionMode;
     configured: boolean;
+    model: string | null;
+    reasoningEffort: string | null;
     detail: string;
   };
   tts: {
+    mode: ProviderConnectionMode;
     configured: boolean;
     detail: string;
   };
@@ -317,6 +347,7 @@ export interface PrivacySummary {
 
 export interface DashboardState {
   profile: UserProfile;
+  profileRevision: number;
   avatar: AvatarState;
   recentReports: SleepReport[];
   ideas: CapturedIdea[];

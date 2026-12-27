@@ -1,0 +1,89 @@
+import type {
+  CheckInFeedback,
+  NightModePreference,
+  SleepCauseCategory,
+  SleepReport,
+} from '../domain/types.ts';
+
+/** Automatic night mode begins this long before the bedtime window, to wind the screen down. */
+const WIND_DOWN_LEAD_MINUTES = 60;
+
+const MINUTES_PER_DAY = 1440;
+
+const INVOLUNTARY_CAUSES: ReadonlySet<SleepCauseCategory> = new Set([
+  'insomnia',
+  'illness',
+  'emergency',
+]);
+
+function minutesAfterMidnight(clockTime: string): number {
+  const [hours, minutes] = clockTime.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+/** Formats in the given timezone, or in the browser's timezone when that one is unusable. */
+function formatIn(
+  timeZone: string,
+  now: Date,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): string {
+  try {
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(now);
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    return new Intl.DateTimeFormat(locale, options).format(now);
+  }
+}
+
+/** `HH:MM` in the given timezone. */
+export function clockTimeIn(timeZone: string, now: Date): string {
+  return formatIn(timeZone, now, 'en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+}
+
+/** `YYYY-MM-DD` in the given timezone. */
+export function calendarDateIn(timeZone: string, now: Date): string {
+  return formatIn(timeZone, now, 'en-CA', {});
+}
+
+export function resolveNightMode(
+  preference: NightModePreference,
+  clockTime: string,
+  bedtimeStart: string,
+  bedtimeEnd: string,
+): boolean {
+  if (preference !== 'auto') {
+    return preference === 'night';
+  }
+  const windDownStart = minutesAfterMidnight(bedtimeStart) - WIND_DOWN_LEAD_MINUTES;
+  const sinceWindDownStart =
+    (minutesAfterMidnight(clockTime) - windDownStart + MINUTES_PER_DAY * 2) % MINUTES_PER_DAY;
+  const windDownLength =
+    (minutesAfterMidnight(bedtimeEnd) - windDownStart + MINUTES_PER_DAY * 2) % MINUTES_PER_DAY;
+  return sinceWindDownStart < windDownLength;
+}
+
+/** Whether jokes, festive flair and cameos must give way to plain, warm support. */
+export function isDistressed(
+  latestReport: SleepReport | undefined,
+  feedback: CheckInFeedback | null,
+): boolean {
+  if (feedback?.tone === 'compassionate') {
+    return true;
+  }
+  return latestReport !== undefined && INVOLUNTARY_CAUSES.has(latestReport.causeCategory);
+}
+
+export function allowsMareCameo(context: {
+  distressed: boolean;
+  playfulMode: boolean;
+  nightMode: boolean;
+}): boolean {
+  return context.playfulMode && !context.distressed && !context.nightMode;
+}

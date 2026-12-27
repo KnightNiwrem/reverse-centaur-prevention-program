@@ -76,21 +76,25 @@ export function createApp(options: AppOptions = {}) {
     const profile = db.getOrCreateProfile();
     const { reports, avatar } = db.getSleepHistory();
     const latest = reports[0];
+    const bedtimeWindow = isInBedtimeWindow(
+      now,
+      profile.timezone,
+      profile.bedtimeStart,
+      profile.bedtimeEnd,
+    );
     return {
       profile,
       avatar,
       recentReports: reports.slice(0, 14),
       ideas: db.listIdeas(),
       memories: db.listMemories(),
+      coachHistory: [],
       connectors,
       ...db.demoState(),
+      demoStep: null,
       todayLocalDate: localDate(now, profile.timezone),
-      isBedtimeWindow: isInBedtimeWindow(
-        now,
-        profile.timezone,
-        profile.bedtimeStart,
-        profile.bedtimeEnd,
-      ),
+      isBedtimeWindow: bedtimeWindow,
+      isWindDownWindow: bedtimeWindow,
       latestFeedback: latest
         ? buildCheckInFeedback(latest, avatar, profile, hasRecurringInsomnia(reports, latest))
         : null,

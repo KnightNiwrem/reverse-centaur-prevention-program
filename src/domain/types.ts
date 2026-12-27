@@ -25,6 +25,12 @@ export type IdeaStatus = 'inbox' | 'reviewed' | 'done';
 
 export type ConnectorSourceMode = 'sprites_gateway' | 'direct_api' | 'fallback_offline';
 
+export type CoachMode = 'auto' | 'wind_down' | 'morning' | 'bedtime_companion';
+
+export type AudioSourceKind = 'gemini_tts' | 'gentle_chimes' | 'text_only';
+
+export type DemoStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
 export interface UserProfile {
   id: string;
   onboarded: boolean;
@@ -111,6 +117,15 @@ export interface CheckInFeedback {
   stageChanged: boolean;
 }
 
+export interface SleepCheckInResponse {
+  report: SleepReport;
+  avatar: AvatarState;
+  feedback: CheckInFeedback;
+  latestFeedback: CheckInFeedback;
+  editedEarlierNight: boolean;
+  unchanged: boolean;
+}
+
 export interface CapturedIdea {
   id: string;
   profileId: string;
@@ -129,6 +144,7 @@ export interface IdeaCreateInput {
   essence: string;
   morningNextStep: string;
   capturedLocalTime?: string;
+  clientRequestId?: string;
 }
 
 export interface IdeaUpdateInput {
@@ -196,6 +212,80 @@ export interface BedtimeContentResult {
   fallbackNotice: string | null;
 }
 
+export interface CoachMessageInput {
+  message: string;
+  mode?: CoachMode;
+  nightMode?: boolean;
+  forceCameo?: boolean;
+  clientRequestId?: string;
+}
+
+export interface CoachTurn {
+  id: string;
+  profileId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  mode: CoachMode;
+  sourceMode: ConnectorSourceMode;
+  tone: SupportTone;
+  capturedIdeaId: string | null;
+  offerLullaby: boolean;
+  recommendProfessionalSupport: boolean;
+  cameo: MareCameo | null;
+  createdAt: string;
+}
+
+export interface CoachMessageResult {
+  turn: CoachTurn;
+  capturedIdea: CapturedIdea | null;
+  research: ExaResearchResult | null;
+  bedtimeContent: BedtimeContentResult | null;
+  suggestedAction: 'park_idea' | 'bedtime_companion' | 'operation_lullaby' | 'goodnight' | 'none';
+  fallbackNotice: string | null;
+  history: CoachTurn[];
+}
+
+export interface LullabyRequestInput {
+  includeAudio?: boolean;
+  preferTts?: boolean;
+  timerSeconds?: number;
+}
+
+export interface LullabyResult {
+  id: string;
+  title: string;
+  introLine: string;
+  closingLine: string;
+  verses: string[];
+  audioUrl: string | null;
+  audioSource: AudioSourceKind;
+  durationSeconds: number;
+  defaultVolume: number;
+  timerSeconds: number;
+  rightsNote: string;
+  fallbackNotice: string | null;
+}
+
+export interface DemoBeatInfo {
+  step: DemoStepNumber;
+  totalSteps: 8;
+  title: string;
+  caption: string;
+  highlightFeature: string;
+  showComparison: boolean;
+  suggestedResearchObstacle: string | null;
+  suggestedBedtimeInterest: string | null;
+  triggerLullabyOffer: boolean;
+}
+
+export interface DemoStepResponse {
+  beat: DemoBeatInfo;
+  dashboard: DashboardState;
+  coachResult: CoachMessageResult | null;
+  researchResult: ExaResearchResult | null;
+  bedtimeResult: BedtimeContentResult | null;
+}
+
 export interface ConnectorStatusSummary {
   exa: {
     mode: ConnectorSourceMode;
@@ -231,12 +321,15 @@ export interface DashboardState {
   recentReports: SleepReport[];
   ideas: CapturedIdea[];
   memories: AgentMemory[];
+  coachHistory: CoachTurn[];
   connectors: ConnectorStatusSummary;
   privacy: PrivacySummary;
   demoActive: boolean;
   demoScenarioLabel: string | null;
+  demoStep: DemoStepNumber | null;
   todayLocalDate: string;
   isBedtimeWindow: boolean;
+  isWindDownWindow: boolean;
   latestFeedback: CheckInFeedback | null;
 }
 

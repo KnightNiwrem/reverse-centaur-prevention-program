@@ -2,12 +2,13 @@ import {
   choice,
   InputError,
   inputObject,
+  integer,
   readBoolean,
   readText,
   type SleepDatabase,
   type ProfileBinding,
 } from '../db/database';
-import { resolveCoachTimeContext } from '../domain/dates';
+import { isValidLocalDate, isValidTime, resolveCoachTimeContext } from '../domain/dates';
 import { selectMareCameo } from '../domain/cameos';
 import {
   classifyDistress,
@@ -16,14 +17,18 @@ import {
   safetyGuidance,
   safetyInstructions,
 } from '../domain/safety';
-import type {
-  BedtimeContentResult,
-  CoachMessageInput,
-  CoachMessageResult,
-  CoachTurn,
-  ExaResearchResult,
-  IdeaCreateInput,
-  SupportTone,
+import {
+  type BedtimeContentResult,
+  type CoachMessageInput,
+  type CoachMessageResult,
+  type CoachTurn,
+  type CoachUiAction,
+  type ExaResearchResult,
+  type GoalSetupPrefill,
+  type IdeaCreateInput,
+  sleepCauseCategories,
+  type SleepCheckInPrefill,
+  type SupportTone,
 } from '../domain/types';
 import type { ExaClient } from './exa';
 import type { AgentRequest, AgentResult, FunctionTool, OpenAiClient } from './openai';
@@ -75,6 +80,28 @@ function tool(
 
 const tools = [
   tool(
+    'present_sleep_checkin',
+    'Open an inline sleep check-in form in the chat so the user can review and save a night of sleep. Only prefill values the user explicitly stated; pass empty string "" for unmentioned fields.',
+    {
+      localDate: null,
+      durationMinutes: null,
+      quality: ['', '1', '2', '3', '4', '5'],
+      causeCategory: ['', ...sleepCauseCategories],
+      note: null,
+    },
+  ),
+  tool(
+    'present_goal_setup',
+    'Open an inline sleep-goal setup widget in the chat when the user wants to set or update their sleep target, bedtime window, or routine. Only prefill fields the user explicitly stated; pass empty string "" for unmentioned fields.',
+    {
+      displayName: null,
+      goalMinutes: null,
+      bedtimeStart: null,
+      bedtimeEnd: null,
+      routineNotes: null,
+    },
+  ),
+  tool(
     'research_sleep_obstacle',
     'Look up reputable sleep guidance using only general obstacle keywords.',
     { obstacle: null, reason: null },
@@ -100,6 +127,10 @@ const tools = [
   ),
 ];
 
+function isInlineForm(name: string) {
+  return name === 'present_sleep_checkin' || name === 'present_goal_setup';
+}
+
 function validateArguments(name: string, raw: unknown) {
   const data = inputObject(raw);
   const definition = tools.find((tool) => tool.name === name);
@@ -107,9 +138,54 @@ function validateArguments(name: string, raw: unknown) {
     throw new InputError('Unexpected tool arguments.');
   const args: Record<string, string> = {};
   for (const [key, field] of Object.entries(definition.parameters.properties)) {
-    args[key] = field.enum ? choice(data[key], key, field.enum) : readText(data[key], key, 280);
+    const value = data[key];
+    if (field.enum) args[key] = choice(value, key, field.enum);
+    else if (isInlineForm(name)) {
+      if (typeof value !== 'string') throw new InputError(`Expected a string for ${key}.`);
+      args[key] = value;
+    } else args[key] = readText(value, key, 280);
   }
   return args;
+}
+
+function parseMinutes(value: string, field: 'durationMinutes' | 'goalMinutes') {
+  if (!/^\d+$/.test(value)) throw new InputError(`Expected whole minutes for ${field}.`);
+  return integer(Number(value), field, field === 'goalMinutes' ? 1 : 0, 1440);
+}
+
+function parseSleepCheckInPrefill(
+  args: Record<string, string>,
+  today: string,
+): SleepCheckInPrefill {
+  const prefill: SleepCheckInPrefill = {};
+  if (args.localDate) {
+    if (!isValidLocalDate(args.localDate, today))
+      throw new InputError('Expected a valid localDate on or before today (YYYY-MM-DD).');
+    prefill.localDate = args.localDate;
+  }
+  if (args.durationMinutes)
+    prefill.durationMinutes = parseMinutes(args.durationMinutes, 'durationMinutes');
+  if (args.quality) prefill.quality = Number(args.quality);
+  if (args.causeCategory)
+    prefill.causeCategory = choice(args.causeCategory, 'causeCategory', sleepCauseCategories);
+  const note = readText(args.note.trim(), 'note', 280, true);
+  if (note) prefill.note = note;
+  return prefill;
+}
+
+function parseGoalSetupPrefill(args: Record<string, string>): GoalSetupPrefill {
+  const prefill: GoalSetupPrefill = {};
+  const displayName = readText(args.displayName.trim(), 'displayName', 60, true);
+  if (displayName) prefill.displayName = displayName;
+  if (args.goalMinutes) prefill.goalMinutes = parseMinutes(args.goalMinutes, 'goalMinutes');
+  for (const field of ['bedtimeStart', 'bedtimeEnd'] as const) {
+    if (!args[field]) continue;
+    if (!isValidTime(args[field])) throw new InputError(`Expected ${field} in HH:MM format.`);
+    prefill[field] = args[field];
+  }
+  const routineNotes = readText(args.routineNotes.trim(), 'routineNotes', 280, true);
+  if (routineNotes) prefill.routineNotes = routineNotes;
+  return prefill;
 }
 
 function parseIdea({ title, essence, morningNextStep }: Record<string, string>): IdeaCreateInput {
@@ -130,6 +206,7 @@ function parseIdea({ title, essence, morningNextStep }: Record<string, string>):
 }
 
 class TurnActions {
+  uiAction: CoachUiAction | null = null;
   idea: IdeaCreateInput | null = null;
   research: ExaResearchResult | null = null;
   bedtimeContent: BedtimeContentResult | null = null;
@@ -144,6 +221,8 @@ class TurnActions {
 
   async execute(name: string, raw: unknown) {
     try {
+      if (this.safety.distressLevel === 'acute_crisis') throw new InputError('Coaching suspended.');
+      if (this.uiAction && isInlineForm(name)) throw new InputError('One inline form per turn.');
       return await this.run(name, validateArguments(name, raw));
     } catch (error) {
       if (!(error instanceof InputError)) throw error;
@@ -152,7 +231,13 @@ class TurnActions {
   }
 
   private async run(name: string, args: Record<string, string>) {
-    if (this.safety.distressLevel === 'acute_crisis') throw new InputError('Coaching suspended.');
+    if (isInlineForm(name)) {
+      this.uiAction =
+        name === 'present_sleep_checkin'
+          ? { kind: 'sleep_checkin', prefill: parseSleepCheckInPrefill(args, this.time.localDate) }
+          : { kind: 'goal_setup', prefill: parseGoalSetupPrefill(args) };
+      return { output: { form: this.uiAction.kind, saved: false } };
+    }
     switch (name) {
       case 'flag_acute_distress': {
         const subtype = choice(args.severity, 'severity', [
@@ -164,6 +249,7 @@ class TurnActions {
           subtype,
           recommendProfessionalSupport: true,
         };
+        this.uiAction = null;
         this.idea = null;
         this.research = null;
         this.bedtimeContent = null;
@@ -355,6 +441,7 @@ export class StablekeeperCoach {
       if (!acute) cache.flush();
       return {
         turn,
+        uiAction: actions.uiAction,
         capturedIdea,
         research: actions.research,
         bedtimeContent: actions.bedtimeContent,

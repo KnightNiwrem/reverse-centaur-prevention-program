@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { selectMareCameo } from '../src/domain/cameos';
 import type { CoachMessageResult } from '../src/domain/types';
 import { safetyGuidance } from '../src/domain/safety';
+import type { AgentRequest } from '../src/integrations/openai';
 import { createApp } from '../src/server';
 import {
   fakeClients,
@@ -88,6 +89,170 @@ const research = call('research_sleep_obstacle', {
   reason: 'Recurring difficulty',
 });
 const fact = call('fetch_bedtime_content', { interest: 'otters', kind: 'fact' });
+const blankCheckIn = {
+  localDate: '',
+  durationMinutes: '',
+  quality: '',
+  causeCategory: '',
+  note: '',
+};
+const blankGoal = {
+  displayName: '',
+  goalMinutes: '',
+  bedtimeStart: '',
+  bedtimeEnd: '',
+  routineNotes: '',
+};
+
+test('inline tools require every field as a string and accept blank forms', async () => {
+  const requests = script(
+    { output: [call('present_sleep_checkin', blankCheckIn)] },
+    reply('Review your night.'),
+    { output: [call('present_goal_setup', blankGoal)] },
+    reply('Choose your goal.'),
+  );
+  expect((await coach('Log a night.')).uiAction).toEqual({ kind: 'sleep_checkin', prefill: {} });
+  expect((await coach('Set a goal.')).uiAction).toEqual({ kind: 'goal_setup', prefill: {} });
+  const { tools, instructions }: AgentRequest = JSON.parse(requests[0]);
+  for (const [name, fields] of Object.entries({
+    present_sleep_checkin: blankCheckIn,
+    present_goal_setup: blankGoal,
+  })) {
+    expect(instructions).toContain(name);
+    const tool = tools.find((item) => item.name === name);
+    expect(tool?.strict).toBeTrue();
+    expect(tool?.parameters.additionalProperties).toBeFalse();
+    expect(tool?.parameters.required.toSorted()).toEqual(Object.keys(fields).toSorted());
+    for (const key of Object.keys(fields))
+      expect(tool?.parameters.properties[key].type).toBe('string');
+  }
+});
+
+test('sleep prefills preserve zero and omit unstated details without changing history or score', async () => {
+  const full = {
+    localDate: '2026-12-27',
+    durationMinutes: '450',
+    quality: '4',
+    causeCategory: 'rested',
+    note: '  Quiet room  ',
+  } as const;
+  script(
+    { output: [call('present_sleep_checkin', { ...blankCheckIn, durationMinutes: '0' })] },
+    reply('Review the duration.'),
+    { output: [call('present_sleep_checkin', full)] },
+    reply('Please confirm.'),
+  );
+  const before = app.db.getSleepHistory();
+  expect((await coach('I slept zero hours.')).uiAction).toEqual({
+    kind: 'sleep_checkin',
+    prefill: { durationMinutes: 0 },
+  });
+  const result = await coach('Today I slept 7h 30m, 4/5. I feel rested. Quiet room.');
+  expect(result.uiAction).toEqual({
+    kind: 'sleep_checkin',
+    prefill: { ...full, durationMinutes: 450, quality: 4, note: 'Quiet room' },
+  });
+  expect(app.db.getSleepHistory()).toEqual(before);
+});
+
+test('goal setup trims text and accepts clock boundaries without updating the profile', async () => {
+  const goal = {
+    displayName: '  Alex ',
+    goalMinutes: '480',
+    bedtimeStart: '23:59',
+    bedtimeEnd: '00:00',
+    routineNotes: ' Read quietly. ',
+  };
+  script({ output: [call('present_goal_setup', goal)] }, reply('Review your goal.'));
+  const before = app.db.getOrCreateProfile();
+  const result = await coach('Set up Alex for eight hours, 23:59 to 00:00. Read quietly.');
+  expect(result.uiAction).toEqual({
+    kind: 'goal_setup',
+    prefill: { ...goal, displayName: 'Alex', goalMinutes: 480, routineNotes: 'Read quietly.' },
+  });
+  expect(app.db.getOrCreateProfile()).toEqual(before);
+});
+
+for (const { name, blank, invalid } of [
+  {
+    name: 'present_sleep_checkin',
+    blank: blankCheckIn,
+    invalid: [
+      { localDate: '2026-12-28' },
+      { localDate: '2026-02-29' },
+      { localDate: '2026-2-09' },
+      { durationMinutes: '-1' },
+      { durationMinutes: '1441' },
+      { durationMinutes: '1.5' },
+      { durationMinutes: '1e2' },
+      { durationMinutes: 60 },
+      { quality: '0' },
+      { quality: '6' },
+      { causeCategory: 'tired' },
+      { note: 'x'.repeat(281) },
+    ],
+  },
+  {
+    name: 'present_goal_setup',
+    blank: blankGoal,
+    invalid: [
+      { goalMinutes: '0' },
+      { goalMinutes: '1441' },
+      { goalMinutes: ' ' },
+      { bedtimeStart: '24:00' },
+      { bedtimeEnd: '07:60' },
+      { bedtimeEnd: '7:00' },
+      { displayName: 'x'.repeat(61) },
+      { routineNotes: 'x'.repeat(281) },
+    ],
+  },
+]) {
+  test(`${name} reports invalid fields to the model without staging a partial form`, async () => {
+    const calls = invalid.map((data, i) => call(name, { ...blank, ...data }, String(i)));
+    const requests = script(
+      { output: calls.slice(0, 8) },
+      {
+        output: [
+          ...calls.slice(8),
+          call(name, {}, 'missing'),
+          call(name, { ...blank, unexpected: '' }, 'extra'),
+        ],
+      },
+      reply('Could you clarify?'),
+    );
+    expect((await coach('Help me with sleep.')).uiAction).toBeNull();
+    const outputs = JSON.parse(requests[2]).input.filter(
+      (item: { type: string }) => item.type === 'function_call_output',
+    );
+    expect(outputs).toHaveLength(invalid.length + 2);
+    for (const [index, data] of invalid.entries())
+      expect(JSON.parse(outputs[index].output).error).toContain(Object.keys(data)[0]);
+    for (const output of outputs.slice(-2))
+      expect(JSON.parse(output.output).error).toBe('Unexpected tool arguments.');
+  });
+}
+
+test('only the first valid form survives duplicate and competing calls across rounds', async () => {
+  const requests = script(
+    {
+      output: [
+        call('present_goal_setup', { ...blankGoal, goalMinutes: '1' }),
+        call('present_goal_setup', blankGoal, 'second'),
+      ],
+    },
+    { output: [call('present_sleep_checkin', blankCheckIn)] },
+    reply('Review the goal.'),
+  );
+  expect((await coach('Set my goal and log sleep.')).uiAction).toEqual({
+    kind: 'goal_setup',
+    prefill: { goalMinutes: 1 },
+  });
+  for (const request of requests.slice(1)) {
+    expect(JSON.parse(JSON.parse(request).input.at(-1).output)).toEqual({
+      error: 'One inline form per turn.',
+    });
+  }
+});
 
 test('explicit tool capture is specific, limited to one idea, and idempotent across retries and routes', async () => {
   const round = {
@@ -345,6 +510,7 @@ test('acute mental distress uses isolated tool-free guidance and ordinary turns 
     cameo: null,
   });
   expect(result.safetyNotice).toBeTruthy();
+  expect(result.uiAction).toBeNull();
   expect(result.suggestedAction).toBe('urgent_support');
   expect(JSON.parse(requests[0])).toMatchObject({ tools: [], tool_choice: 'none' });
   expect(requests[0]).not.toMatch(/unrelated|Stablekeeper|avatar|capture_idea/);
@@ -418,12 +584,17 @@ test('model escalation suppresses pending tools, prior capture, cameo and closur
     summary: 'Immediate danger',
   });
   const requests = script(
-    { output: [capture, offer] },
-    { output: [fact, flag] },
+    { output: [capture, offer, call('present_sleep_checkin', blankCheckIn)] },
+    { output: [fact, call('present_goal_setup', blankGoal), flag] },
     reply('Go to bed.'),
   );
   const result = await coach('I’ve left a last note for everyone.', { forceCameo: true });
+  expect(JSON.parse(JSON.parse(requests[1]).input.at(-1).output)).toEqual({
+    form: 'sleep_checkin',
+    saved: false,
+  });
   expect(result).toMatchObject({
+    uiAction: null,
     capturedIdea: null,
     research: null,
     bedtimeContent: null,

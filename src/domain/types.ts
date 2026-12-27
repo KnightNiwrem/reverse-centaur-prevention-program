@@ -7,15 +7,18 @@ export type AvatarStage =
 
 export type NightClassification = 'very_poor' | 'poor' | 'mixed' | 'good' | 'excellent';
 
-export type SleepCauseCategory =
-  | 'ai_rabbit_hole'
-  | 'racing_mind'
-  | 'insomnia'
-  | 'illness'
-  | 'emergency'
-  | 'schedule_disruption'
-  | 'rested'
-  | 'other';
+export const sleepCauseCategories = [
+  'ai_rabbit_hole',
+  'racing_mind',
+  'insomnia',
+  'illness',
+  'emergency',
+  'schedule_disruption',
+  'rested',
+  'other',
+] as const;
+
+export type SleepCauseCategory = (typeof sleepCauseCategories)[number];
 
 export type SupportTone = 'playful' | 'gentle' | 'compassionate';
 
@@ -253,8 +256,29 @@ export interface CoachTurn {
   createdAt: string;
 }
 
+export interface SleepCheckInPrefill {
+  localDate?: string;
+  durationMinutes?: number;
+  quality?: number;
+  causeCategory?: SleepCauseCategory;
+  note?: string;
+}
+
+export interface GoalSetupPrefill {
+  displayName?: string;
+  goalMinutes?: number;
+  bedtimeStart?: string;
+  bedtimeEnd?: string;
+  routineNotes?: string;
+}
+
+export type CoachUiAction =
+  | { kind: 'sleep_checkin'; prefill: SleepCheckInPrefill }
+  | { kind: 'goal_setup'; prefill: GoalSetupPrefill };
+
 export interface CoachMessageResult {
   turn: CoachTurn;
+  uiAction: CoachUiAction | null;
   capturedIdea: CapturedIdea | null;
   research: ExaResearchResult | null;
   bedtimeContent: BedtimeContentResult | null;

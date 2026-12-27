@@ -541,6 +541,7 @@ const CAMEO: MareCameo = {
 function reply(change: Partial<CoachMessageResult> = {}): CoachMessageResult {
   return {
     turn: turn('9'),
+    uiAction: null,
     capturedIdea: null,
     research: null,
     bedtimeContent: null,

@@ -285,6 +285,7 @@ export class DemoController {
     } else return null;
     return {
       turn,
+      uiAction: null,
       capturedIdea,
       research,
       bedtimeContent: null,

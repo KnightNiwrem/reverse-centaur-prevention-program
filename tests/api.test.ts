@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { fakeClients } from './support/fake-clients';
+import { call, fakeClients, reply, scriptedOpenAi } from './support/fake-clients';
 import { createApp } from '../src/server';
 
 const now = () => new Date('2026-12-20T06:14:00Z');
@@ -68,6 +68,42 @@ test('health, dashboard, connector and static entry points', async () => {
     expect(response.headers.get('content-type')).toContain(type);
   }
   await api('GET', 'unknown', undefined, 404);
+});
+
+test('coach returns a reviewable edit using the profile date and only a sleep submission changes the score', async () => {
+  const checkIn = {
+    localDate: '2026-12-19',
+    durationMinutes: '480',
+    quality: '5',
+    causeCategory: 'rested',
+    note: '',
+  };
+  const { openaiClient, requests } = scriptedOpenAi(
+    { output: [call('present_sleep_checkin', { ...checkIn, localDate: '2026-12-20' }, 'utc')] },
+    { output: [call('present_sleep_checkin', checkIn, 'local')] },
+    reply('Review your changes.'),
+    reply('You’re welcome.'),
+  );
+  app.close();
+  app = createApp({ dbPath: ':memory:', now, ...fakeClients(), openaiClient });
+  await api('PUT', 'profile', profile);
+  await api('POST', 'sleep', coding);
+  const before = await api('GET', 'sleep');
+  const result = await api('POST', 'coach/message', {
+    message: 'Edit today’s log to 8 hours, 5/5 and rested.',
+  });
+  expect(JSON.parse(JSON.parse(requests[1]).input.at(-1).output).error).toContain('localDate');
+  expect(result.uiAction).toEqual({
+    kind: 'sleep_checkin',
+    prefill: { ...excellent, localDate: checkIn.localDate },
+  });
+  expect(result.profileId).toBe(before.profileId);
+  expect(result.profileRevision).toBe(before.profileRevision);
+  expect(await api('GET', 'sleep')).toEqual(before);
+  const saved = await api('POST', 'sleep', result.uiAction.prefill);
+  expect(saved.report.id).toBe(before.reports[0].id);
+  expect(saved.avatar.score).toBe(70);
+  expect((await api('POST', 'coach/message', { message: 'Thanks.' })).uiAction).toBeNull();
 });
 
 test('onboarding defaults check-ins to local wake date, handles concurrent retries, edits, deletion', async () => {

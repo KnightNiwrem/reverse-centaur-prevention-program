@@ -49,3 +49,19 @@ export function isInBedtimeWindow(
     ? time >= bedtimeStart || time < bedtimeEnd
     : time >= bedtimeStart && time < bedtimeEnd;
 }
+
+export function isInWindDownWindow(
+  now: Date,
+  timezone: string,
+  bedtimeStart: string,
+  bedtimeEnd: string,
+  leadMinutes = 60,
+): boolean {
+  // Subtract on the wall clock so both occurrences of a repeated DST hour agree.
+  const [hours, minutes] = bedtimeStart.split(':').map(Number);
+  const start = (hours * 60 + minutes - leadMinutes + 1440) % 1440;
+  const clockStart = [Math.floor(start / 60), start % 60]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':');
+  return isInBedtimeWindow(now, timezone, clockStart, bedtimeEnd);
+}

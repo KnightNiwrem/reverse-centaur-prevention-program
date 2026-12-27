@@ -93,7 +93,7 @@ test('explicit gateway wins, allowlisted queries omit private notes and public c
   try {
     const obstacle =
       'Ada: coding 02:00 on 2026-01-02, coffee@private.example 555-123-4567. Project Dragon.';
-    expect(sanitizeQuery(obstacle)).toBe('sleep coding guidance');
+    expect(sanitizeQuery(obstacle)).toBe('sleep screen use evening work guidance');
     const first = await new ExaClient(options).researchSleepObstacle(obstacle);
     expect(first.cached).toBeFalse();
     expect(first.cameo).not.toBeNull();
@@ -105,7 +105,7 @@ test('explicit gateway wins, allowlisted queries omit private notes and public c
     expect(second.cameo).toBeNull();
     expect(second.professionalHelpNote).toBeTruthy();
     expect(bodies).toHaveLength(2);
-    expect(JSON.parse(bodies[0]).query).toBe('sleep coding guidance');
+    expect(JSON.parse(bodies[0]).query).toBe('sleep screen use evening work guidance');
     expect(bodies.join('')).not.toMatch(/Ada|private|555|Dragon|2026/);
   } finally {
     db.close();
@@ -232,7 +232,7 @@ test('bedtime facts cite brief excerpts, literary works remain links despite rig
   const fact = await client.fetchBedtimeContent('Ada, 555-7777 moon', 'fact');
   expect(fact.citation?.snippet).toBe(fact.body);
   expect(fact.citation?.isReputableSource).toBeFalse();
-  expect(queries).toEqual(['calm moon gentle fact']);
+  expect(queries).toEqual(['cozy moon nature facts folklore gentle curiosities']);
   for (const kind of ['story', 'poem'] as const) {
     const result = await client.fetchBedtimeContent('moon', kind);
     expect(result.kind).toBe(kind);
@@ -266,4 +266,53 @@ test('missing grants never expose restricted connectors and leave local options 
     citation: null,
     kind: 'story',
   });
+});
+
+test('developer terms avoid billing searches and clean heading, table and emphasis markup', async () => {
+  for (const word of ['coding', 'AI', 'programming'])
+    expect(sanitizeQuery(word)).toBe('sleep screen use evening work guidance');
+  const client = new ExaClient({
+    env,
+    fetchFn: async () =>
+      response({
+        ...page,
+        title: '## **Quiet**',
+        text: '# Calm\n## Rest\n### Time | *A quiet* | evening.',
+      }),
+  });
+  const research = await client.researchSleepObstacle('coding', {
+    forceCameo: true,
+    postClosureOrLullaby: true,
+  });
+  expect(research.cameo).toBeNull();
+  expect(research.citations[0]).toMatchObject({
+    title: 'Quiet',
+    snippet: 'Calm Rest Time A quiet evening.',
+  });
+});
+
+test('bedtime retrieval excludes clinical domains and PDF links even when search ignores exclusions', async () => {
+  const urls = [
+    'pubmed.ncbi.nlm.nih.gov',
+    'pmc.example.org',
+    'www.sciencedirect.com',
+    'link.springer.com',
+    'nature.com',
+    'doi.org',
+  ].map((host) => `https://${host}/paper`);
+  urls.push('https://example.org/source.PDF?download=1');
+  const calm = 'https://example.org/otters';
+  const calls: Record<string, unknown>[] = [];
+  const client = new ExaClient({
+    env,
+    fetchFn: async (_, init) => {
+      calls.push(JSON.parse(String(init.body)));
+      return response(...[...urls, calm].map((url) => ({ ...page, url })));
+    },
+  });
+  const result = await client.fetchBedtimeContent('otters');
+  expect(calls[0].excludeDomains).toContain('ncbi.nlm.nih.gov');
+  expect(calls[0].query).toContain('nature facts');
+  expect(calls[1].ids).toEqual([calm]);
+  expect(result.citation?.url).toBe(calm);
 });

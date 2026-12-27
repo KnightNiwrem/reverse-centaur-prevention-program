@@ -162,7 +162,7 @@ test('cache TTL expires at the deadline and reset clears all user state, cache a
   const sql = new Database(path);
   sql.exec("INSERT INTO app_meta VALUES ('demo_active','true'),('demo_scenario_label','trial')");
   sql.close();
-  expect(db.demoState()).toEqual({ demoActive: true, demoScenarioLabel: 'trial' });
+  expect(db.demoState()).toEqual({ demoActive: false, demoScenarioLabel: null, demoStep: null });
   expect(db.resetAllData()).toMatchObject({
     profile: { displayName: '', onboarded: false },
     reports: [],
@@ -171,7 +171,7 @@ test('cache TTL expires at the deadline and reset clears all user state, cache a
   expect(db.listIdeas()).toEqual([]);
   expect(db.listMemories()).toEqual([]);
   expect(db.getCachedExa('public')).toBeNull();
-  expect(db.demoState()).toEqual({ demoActive: false, demoScenarioLabel: null });
+  expect(db.demoState()).toEqual({ demoActive: false, demoScenarioLabel: null, demoStep: null });
 });
 
 test('inclusive minute limits and both idea capture time formats are accepted', () => {
@@ -187,4 +187,31 @@ test('inclusive minute limits and both idea capture time formats are accepted', 
   expect(fullDay.report.classification).toBe('excellent');
   expect(db.createIdea({ ...idea, capturedAtHour: 2 }).capturedLocalTime).toBe('02:00');
   expect(db.createIdea({ ...idea, capturedLocalTime: '02:14' }).capturedLocalTime).toBe('02:14');
+});
+
+test('legacy inbox rows survive request ID migration and unique keys persist across writers', () => {
+  const original = db.createIdea(idea);
+  db.close();
+  const legacy = new Database(path);
+  legacy.exec('DROP INDEX idea_request; ALTER TABLE captured_ideas DROP COLUMN client_request_id;');
+  legacy.close();
+  db = new SleepDatabase(path, () => now);
+  expect(db.listIdeas()).toEqual([original]);
+  const request = { ...idea, clientRequestId: 'unique' };
+  const saved = db.createIdea(request);
+  const other = new SleepDatabase(path, () => now);
+  try {
+    expect(other.createIdea(request)).toEqual(saved);
+    expect(other.listIdeas()).toEqual([saved, original]);
+  } finally {
+    other.close();
+  }
+});
+
+test('duration-only corrections retain omitted notes and accept explicit clears', () => {
+  const notes = { interruptionNote: 'Alarm', helpfulNote: 'Book', aiUsageNote: 'Build' };
+  db.upsertSleepReport({ ...excellent, ...notes });
+  expect(db.upsertSleepReport({ ...excellent, durationMinutes: 450 }).report).toMatchObject(notes);
+  const empty = { interruptionNote: '', helpfulNote: '', aiUsageNote: '' };
+  expect(db.upsertSleepReport({ ...excellent, ...empty }).report).toMatchObject(empty);
 });

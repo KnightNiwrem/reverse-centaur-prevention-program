@@ -8,5 +8,12 @@ const server = Bun.serve({
   maxRequestBodySize: 128 * 1024,
 });
 console.log(`Stablekeeper listening at ${server.url}`);
-const { exa } = await app.connectorStatus();
-console.log('Exa connector', exa.mode);
+const { exa, llm, tts } = await app.connectorStatus();
+console.log(
+  'Exa connector',
+  exa.mode,
+  'Gemini coach',
+  llm.mode,
+  'Speech configured',
+  tts.configured,
+);

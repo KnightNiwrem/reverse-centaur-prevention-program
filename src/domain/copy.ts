@@ -1,5 +1,6 @@
 import { isInvoluntary, stageLabel } from './progression';
 import type {
+  AvatarStage,
   SleepReport,
   UserProfile,
   CheckInFeedback,
@@ -21,6 +22,43 @@ function factualSummary(report: SleepReport) {
   return `${duration(report.durationMinutes)} vs ${duration(report.goalMinutesSnapshot)} goal · quality ${report.quality}/5 · score ${(report.scoreAfterHundredths / 100).toFixed(2)} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}) · ${stage}.`;
 }
 
+const stageLines = {
+  reverse_centaur: {
+    entered: 'Full horse head achieved. AI has the reins. Time to close the lid.',
+    held: 'The glasses are still crooked. The horse has agreed to a screen break.',
+    improving: 'Still a horse head, but one ear has turned toward the pillow.',
+  },
+  horse_headed_apprentice: {
+    entered: 'Your fourth subagent spawned a fifth. The pillow has requested a word.',
+    held: 'The pillow is giving that “one more prompt” note a very long look.',
+    improving: 'One sticky note left, and the pillow is winning.',
+  },
+  human: {
+    entered: 'Back on two feet. The cardigan still fits.',
+    held: 'Two feet, two slippers. Everything accounted for.',
+    improving: 'Human again. Nice to have your hands back on the reins.',
+  },
+  centaur_in_training: {
+    entered: 'A little wobble in the stride. Your hooves are still under you.',
+    held: 'Those sneakers have officially requested a bigger size.',
+    improving: 'Hooves outgrowing your sneakers. The stable approves.',
+  },
+  true_centaur: {
+    entered: 'Four steady hooves and a napping robot. You’re back in command.',
+    held: 'Four steady hooves. The little robot has tucked itself in.',
+    improving: 'Four steady hooves and a napping robot. You’re back in command.',
+  },
+} satisfies Record<AvatarStage, Record<'entered' | 'held' | 'improving', string>>;
+
+function stageMessage(report: SleepReport) {
+  const lines = stageLines[report.stageAfter];
+  if (report.stageAfter === report.stageBefore)
+    return report.stageAfter === 'reverse_centaur' && report.deltaPoints > 0
+      ? lines.improving
+      : lines.held;
+  return report.deltaPoints > 0 ? lines.improving : lines.entered;
+}
+
 function supportMessage(
   report: SleepReport,
   tone: SupportTone,
@@ -34,20 +72,19 @@ function supportMessage(
       ? 'That sounds hard. You did nothing wrong, and it’s okay to take things gently today.'
       : 'I’m glad you checked in. Give yourself room to rest today.';
     tonightNextStep = recommendProfessionalSupport
-      ? 'Since this keeps happening, consider talking with a doctor or sleep specialist for support.'
+      ? 'Keep tonight low-pressure. No targets, just a quiet room.'
       : 'If you can, set aside a quiet moment for yourself tonight.';
   } else if (tone === 'gentle') {
     stablekeeperMessage = 'Thanks for checking in. There’s room to start fresh tonight.';
     tonightNextStep = 'Choose one quiet activity before bed.';
-  } else if (report.deltaPoints > 0) {
-    stablekeeperMessage = 'The stable approves. Even the little robot has tucked itself in.';
-    tonightNextStep = 'Repeat one thing that helped you settle last night.';
-  } else if (report.causeCategory === 'ai_rabbit_hole') {
-    stablekeeperMessage = 'I’m an AI asking you to use less AI. The irony keeps me up too.';
-    tonightNextStep = 'Save one next step, shut the lid and let the agents chew hay until morning.';
   } else {
-    stablekeeperMessage = 'I’ve put the bots out to pasture. They can wait their turn.';
-    tonightNextStep = 'Leave tomorrow’s list on paper and give yourself a quiet evening.';
+    stablekeeperMessage = stageMessage(report);
+    tonightNextStep =
+      report.deltaPoints > 0
+        ? 'Repeat one thing that helped you settle last night.'
+        : report.causeCategory === 'ai_rabbit_hole'
+          ? 'Save one next step, shut the lid and let the agents chew hay until morning.'
+          : 'Leave tomorrow’s list on paper and give yourself a quiet evening.';
   }
   return { stablekeeperMessage, tonightNextStep };
 }
@@ -91,5 +128,20 @@ export function buildIdeaClosureMessage(
     (profile.playfulMode
       ? ' Gate latched, agents asleep. Goodnight.'
       : ' It can wait until morning. Goodnight.')
+  );
+}
+
+export function concerningSleep(message: string) {
+  return /(?:haven['’]?t slept|no sleep|(?:can['’]?t|cannot|unable to) sleep|barely slept|not slept).{0,30}(?:days|nights|weeks|months|again)|every night|night after night|repeated (?:sleep|difficulty|insomnia)|chronic|gasping|stop(?:ped|s)? breathing|choking|(?:insomnia|sleep).{0,30}(?:for weeks|for months|keeps happening)/i.test(
+    message,
+  );
+}
+
+export function distressSignal(message: string) {
+  return (
+    concerningSleep(message) ||
+    /insomnia|illness|emergency|distress|panic|grief|pain|depress|sick|terrified|desperate|involuntary|not by choice|couldn['’]?t sleep|can['’]?t sleep|haven['’]?t slept|anxiety|anxious|hospital|bereavement|\bill\b/i.test(
+      message,
+    )
   );
 }

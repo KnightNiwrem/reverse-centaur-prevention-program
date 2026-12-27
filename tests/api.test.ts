@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { GeminiClient } from '../src/integrations/gemini';
 import { ExaClient } from '../src/integrations/exa';
 import { createApp } from '../src/server';
 
+const geminiClient = new GeminiClient({ env: {}, fetchFn: async () => Response.json([]) });
 const now = () => new Date('2026-12-20T06:14:00Z');
 const profile = {
   displayName: 'Ada',
@@ -30,7 +32,7 @@ beforeEach(() => {
         ],
       }),
   });
-  app = createApp({ dbPath: ':memory:', now, exaClient });
+  app = createApp({ dbPath: ':memory:', geminiClient, now, exaClient });
 });
 afterEach(() => app.close());
 
@@ -119,7 +121,7 @@ test('involuntary check-ins keep the same score, suppress jokes and surface supp
   }
   const result = await api('POST', 'sleep', { ...coding, causeCategory: 'insomnia' });
   expect(result.feedback.recommendProfessionalSupport).toBeTrue();
-  expect(result.feedback.tonightNextStep).toContain('doctor');
+  expect(result.feedback.tonightNextStep).not.toMatch(/doctor|sleep specialist/i);
   expect(
     (await api('POST', 'research', { obstacle: 'coding', distressMode: false })).cameo,
   ).toBeNull();
@@ -198,6 +200,7 @@ test('research and bedtime endpoints pass safe contexts and preserve source labe
   });
   const offline = createApp({
     dbPath: ':memory:',
+    geminiClient,
     now,
     exaClient: new ExaClient({ env: {}, fetchFn: async () => Response.json({ connections: [] }) }),
   });
@@ -249,4 +252,98 @@ test('privacy reset requires explicit confirmation and returns a fresh dashboard
     latestFeedback: null,
   });
   expect(await api('GET', 'dashboard')).toEqual(result.dashboard);
+});
+
+test('HEAD matches each GET status and headers including WAV, missing audio and missing routes', async () => {
+  const { audioUrl } = await api('POST', 'lullaby', { preferTts: false });
+  for (const path of [
+    '/',
+    '/styles.css',
+    '/assets/app.js',
+    '/api/health',
+    '/api/integrations/status',
+    '/api/dashboard',
+    '/api/sleep',
+    '/api/ideas',
+    '/api/memories',
+    '/api/coach/history',
+    audioUrl,
+    '/api/audio/missing',
+    '/missing',
+  ]) {
+    const url = `http://localhost${path}`;
+    const get = await app.fetch(new Request(url));
+    const head = await app.fetch(new Request(url, { method: 'HEAD' }));
+    expect(head.status).toBe(get.status);
+    expect([...head.headers]).toEqual([...get.headers]);
+    expect(await head.text()).toBe('');
+  }
+});
+
+test('backfilled feedback uses only earlier nights and latest feedback follows edits and deletion', async () => {
+  const insomnia = { ...coding, causeCategory: 'insomnia' };
+  const first = await api('POST', 'sleep', insomnia);
+  expect(first.editedEarlierNight).toBeFalse();
+  expect(first.latestFeedback).toEqual(first.feedback);
+  const localDate = '2026-12-17';
+  const earlier = await api('POST', 'sleep', { ...insomnia, localDate });
+  expect(earlier.editedEarlierNight).toBeTrue();
+  expect(earlier.feedback.recommendProfessionalSupport).toBeFalse();
+  expect(earlier.latestFeedback.recommendProfessionalSupport).toBeTrue();
+  expect(earlier.latestFeedback).toEqual((await api('GET', 'dashboard')).latestFeedback);
+  const corrected = await api('POST', 'sleep', { ...excellent, localDate });
+  expect(corrected.feedback.factualSummary).toContain('70.00');
+  expect(corrected.latestFeedback.factualSummary).toContain('46.00');
+  expect(corrected.latestFeedback.recommendProfessionalSupport).toBeFalse();
+  await api('DELETE', `sleep/${localDate}`);
+  expect((await api('GET', 'dashboard')).latestFeedback).toEqual(first.feedback);
+});
+
+test('one intended idea survives lost response, parallel retries and edits', async () => {
+  const capture = { ...idea, clientRequestId: 'retry-1' };
+  await api('POST', 'ideas', capture);
+  const retries = await Promise.all(Array.from({ length: 5 }, () => api('POST', 'ideas', capture)));
+  const saved = retries[0].idea;
+  expect(retries.every((row) => row.idea.id === saved.id)).toBeTrue();
+  await api('PATCH', `ideas/${saved.id}`, { status: 'done' });
+  expect((await api('POST', 'ideas', capture)).idea.status).toBe('done');
+  expect((await api('GET', 'ideas')).ideas).toHaveLength(1);
+  await api('POST', 'ideas', { ...capture, clientRequestId: 'retry-2' });
+  expect((await api('GET', 'ideas')).ideas).toHaveLength(2);
+  for (const clientRequestId of ['', 'x'.repeat(129), null, 1])
+    await api('POST', 'ideas', { ...idea, clientRequestId }, 422);
+});
+
+test('the lead hour closes both coach and inbox, allows pre-closure research, and respects day override', async () => {
+  const lead = { ...profile, bedtimeStart: '23:00' };
+  await api('PUT', 'profile', lead);
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    isWindDownWindow: true,
+    isBedtimeWindow: false,
+  });
+  const research = { obstacle: 'coding', forceCameo: true };
+  expect((await api('POST', 'research', research)).cameo.id).toBe('research');
+  expect((await api('POST', 'coach/message', { message: 'Hi' })).suggestedAction).toBe('goodnight');
+  expect((await api('POST', 'ideas', idea)).closureMessage).toContain('Goodnight');
+  expect((await api('POST', 'research', research)).cameo).toBeNull();
+  await api('PUT', 'profile', { ...lead, nightModeOverride: 'day' });
+  expect((await api('POST', 'ideas', idea)).closureMessage).not.toContain('Goodnight');
+  expect((await api('POST', 'coach/message', { message: 'Hi' })).suggestedAction).toBe('none');
+});
+
+test('playful check-in speaks to the actual stage and direction', async () => {
+  async function line(day: number, good: boolean) {
+    const result = await api('POST', 'sleep', {
+      ...(good ? excellent : coding),
+      localDate: `2026-12-${String(day).padStart(2, '0')}`,
+    });
+    return result.feedback.stablekeeperMessage;
+  }
+  expect(await line(1, false)).toContain('subagent');
+  expect(await line(2, false)).toContain('Full horse head');
+  expect(await line(3, false)).toContain('glasses');
+  expect(await line(4, true)).toContain('pillow');
+  expect(await line(5, true)).toContain('Human again');
+  expect(await line(6, true)).toContain('sneakers');
+  expect(await line(7, true)).toContain('napping robot');
 });

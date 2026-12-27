@@ -476,12 +476,30 @@ test('offline explicit danger and medical emergencies return deterministic safet
     });
     expect(result.turn.content).toContain('emergency services now');
   }
-  const denied = await api(
-    'coach/message',
-    { message: "I have insomnia but I don't have chest pain or trouble breathing." },
-    503,
+  for (const message of [
+    "I have insomnia but I don't have chest pain or trouble breathing.",
+    'I have insomnia. This is not a medical emergency.',
+    'I am not having a medical emergency, just insomnia.',
+    "I'm not struggling for breath, just unable to sleep.",
+  ]) {
+    const denied = await api('coach/message', { message }, 503);
+    expect(denied.error.code).toBe('coach_unavailable');
+  }
+  const positiveAfterDenial = await coach(
+    "I'm not struggling for breath, but I am having chest pain right now.",
   );
-  expect(denied.error.code).toBe('coach_unavailable');
+  expect(positiveAfterDenial.turn).toMatchObject({
+    sourceMode: 'deterministic_safety',
+    distressLevel: 'acute_crisis',
+  });
+});
+
+test('Operation Lullaby is rejected and never marks closure while latest turn is acute_crisis', async () => {
+  setup(fakeOpenAi('unconfigured'));
+  await coach("I can't breathe right now.");
+  const rejected = await api('lullaby', { includeAudio: false }, 409);
+  expect(rejected.error.message).toContain('urgent safety guidance');
+  expect(app.db.recentlyClosed()).toBeFalse();
 });
 
 test('personal reset during a headerless coach message rejects the late provider response', async () => {

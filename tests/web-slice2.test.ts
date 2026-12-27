@@ -64,7 +64,7 @@ function serve(reply: (request: SentRequest) => unknown): SentRequest[] {
       headers: init.headers as Record<string, string>,
     };
     sent.push(request);
-    const payload = reply(request);
+    const payload = await reply(request);
     if (payload instanceof Error) {
       throw payload;
     }
@@ -1227,5 +1227,39 @@ describe('M3 steward regression guards', () => {
     const afterReset = await api.loadConsistentSnapshot();
     expect(afterReset.dashboard.profileRevision).toBe(4);
     expect(afterReset.reports).toEqual([]);
+  });
+
+  test('loadConsistentSnapshot never rebinds outgoing writes while pending or after failure', async () => {
+    api.setProfileContext('local', 0);
+    const pendingHistory = Promise.withResolvers<Response>();
+    const sent = serve(({ path }) => {
+      if (path === '/api/dashboard') {
+        return model({
+          dashboard: { demoActive: true, profile: { id: 'demo:a' } as never, profileRevision: 1 },
+        }).dashboard;
+      }
+      if (path === '/api/sleep') {
+        return pendingHistory.promise;
+      }
+      return { deleted: true };
+    });
+
+    // While background refresh has received the new dashboard but history is still pending:
+    const refreshPromise = api.loadConsistentSnapshot().catch(() => null);
+    await settled();
+    await api.deleteIdea('stale-while-pending');
+    expect(sent.at(-1)?.headers).toMatchObject({
+      'X-RCPP-Profile-Id': 'local',
+      'X-RCPP-Profile-Revision': '0',
+    });
+
+    // Even after the history request fails, outgoing writes stay bound to the still-displayed profile:
+    pendingHistory.reject(new Error('network down'));
+    await refreshPromise;
+    await api.deleteIdea('stale-after-failure');
+    expect(sent.at(-1)?.headers).toMatchObject({
+      'X-RCPP-Profile-Id': 'local',
+      'X-RCPP-Profile-Revision': '0',
+    });
   });
 });

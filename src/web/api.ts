@@ -201,7 +201,7 @@ export const api = {
     profileChangedListener = listener;
   },
 
-  async getDashboard(): Promise<DashboardState> {
+  async getDashboard(options: { bind?: boolean } = {}): Promise<DashboardState> {
     const dashboard = await request<DashboardState>('GET', '/api/dashboard', [
       'profile',
       'profileRevision',
@@ -215,7 +215,9 @@ export const api = {
       'demoActive',
       'todayLocalDate',
     ]);
-    trackDashboard(dashboard);
+    if (options.bind !== false) {
+      trackDashboard(dashboard);
+    }
     return dashboard;
   },
 
@@ -227,8 +229,9 @@ export const api = {
     ),
 
   async loadConsistentSnapshot(): Promise<{ dashboard: DashboardState; reports: SleepReport[] }> {
+    // Candidate reads must never rebind outgoing writes before the page adopts the snapshot.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const dashboard = await api.getDashboard();
+      const dashboard = await api.getDashboard({ bind: false });
       const history = await api.getSleepReports();
       if (
         history.profileId === dashboard.profile.id &&
@@ -237,7 +240,7 @@ export const api = {
         return { dashboard, reports: history.reports };
       }
     }
-    const dashboard = await api.getDashboard();
+    const dashboard = await api.getDashboard({ bind: false });
     return { dashboard, reports: dashboard.recentReports };
   },
 

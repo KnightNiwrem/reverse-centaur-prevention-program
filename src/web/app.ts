@@ -444,6 +444,11 @@ function startApp(root: HTMLElement, initialData: StableData): void {
   }
 
   function render(): void {
+    if (isAcuteCrisis(dashboard.coachHistory) && lullaby.active) {
+      // Close any open consent or playback modal immediately when urgent safety guidance arrives.
+      lullaby.close();
+      return;
+    }
     const model = viewModel();
     if (!model.nightMode) {
       closedTonight = false;

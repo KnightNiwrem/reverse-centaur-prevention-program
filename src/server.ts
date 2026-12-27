@@ -393,8 +393,21 @@ export function createApp(options: AppOptions = {}) {
     });
   }
 
+  function assertNotInAcuteCrisis(profileId: string) {
+    const latestAssistant = db
+      .coachHistory(profileId)
+      .findLast((turn) => turn.role === 'assistant');
+    if (latestAssistant?.distressLevel === 'acute_crisis') {
+      throw new InputError(
+        'Operation Lullaby is unavailable while urgent safety guidance is active.',
+        409,
+      );
+    }
+  }
+
   async function playLullaby(data: Record<string, unknown>, now: Date, binding: ProfileBinding) {
     const { profileId } = binding;
+    db.snapshot(binding, () => assertNotInAcuteCrisis(profileId));
     const result = await lullaby
       .create(data, { isDemo: profileId !== 'local' })
       .catch((error: unknown) => {
@@ -402,6 +415,7 @@ export function createApp(options: AppOptions = {}) {
         throw error;
       });
     return db.commit(binding, () => {
+      assertNotInAcuteCrisis(profileId);
       if (supportContext(now, profileId).night) db.markClosure(profileId);
       return json(result);
     });

@@ -1,6 +1,7 @@
 import { inputObject, integer, readBoolean } from '../db/database';
-import type { LullabyResult, LullabyRequestInput } from '../domain/types';
+import type { LullabyRequestInput, LullabyResult } from '../domain/types';
 import type { GeminiClient } from './gemini';
+import type { SpeechifyClient } from './speechify';
 
 const song = {
   title: 'Operation Lullaby: Tuck In the Subagents',
@@ -71,10 +72,16 @@ function parseRequest(input: unknown): Required<LullabyRequestInput> {
   return { includeAudio, preferTts, timerSeconds };
 }
 
+export interface AudioAsset {
+  bytes: Uint8Array;
+  contentType: 'audio/mpeg' | 'audio/wav';
+}
+
 type Track = {
   id: string;
-  wav: Uint8Array;
-  source: 'gemini_tts' | 'gentle_chimes';
+  bytes: Uint8Array;
+  contentType: 'audio/mpeg' | 'audio/wav';
+  source: 'speechify_tts' | 'gemini_tts' | 'gentle_chimes';
   duration: number;
 };
 
@@ -82,20 +89,36 @@ export class LullabyService {
   private speech?: Track;
   private pending?: Promise<Track | null>;
   private chimes?: Track;
-  constructor(private readonly gemini: Pick<GeminiClient, 'synthesizeTtsWav'>) {}
+
+  constructor(
+    private readonly gemini: Pick<GeminiClient, 'synthesizeTtsWav'>,
+    private readonly speechify?: Pick<SpeechifyClient, 'synthesizeSpeech'>,
+  ) {}
 
   private async narrate(): Promise<Track | null> {
-    const script = [
-      'Read very softly and slowly, like a lullaby.',
-      song.introLine,
-      ...song.verses,
-      song.closingLine,
-    ].join('\n\n');
-    const wav = await this.gemini.synthesizeTtsWav(script);
+    const plainScript = [song.introLine, ...song.verses, song.closingLine].join('\n\n');
+
+    if (this.speechify) {
+      const spoken = await this.speechify.synthesizeSpeech(plainScript);
+      if (spoken) {
+        this.speech = {
+          id: crypto.randomUUID(),
+          bytes: spoken.bytes,
+          contentType: spoken.contentType,
+          source: 'speechify_tts',
+          duration: 32,
+        };
+        return this.speech;
+      }
+    }
+
+    const geminiScript = ['Read very softly and slowly, like a lullaby.', plainScript].join('\n\n');
+    const wav = await this.gemini.synthesizeTtsWav(geminiScript);
     if (!wav) return null;
     this.speech = {
       id: crypto.randomUUID(),
-      wav,
+      bytes: wav,
+      contentType: 'audio/wav',
       source: 'gemini_tts',
       duration: (wav.length - 44) / 48000,
     };
@@ -115,20 +138,28 @@ export class LullabyService {
     }
     this.chimes ??= {
       id: crypto.randomUUID(),
-      wav: musicBox(),
+      bytes: musicBox(),
+      contentType: 'audio/wav',
       source: 'gentle_chimes',
       duration: 24,
     };
     return this.chimes;
   }
 
-  audio(id: string) {
-    return [this.speech, this.chimes].find((track) => track?.id === id)?.wav;
+  audio(id: string): AudioAsset | undefined {
+    const found = [this.speech, this.chimes].find((track) => track?.id === id);
+    return found ? { bytes: found.bytes, contentType: found.contentType } : undefined;
   }
 
   async create(input: unknown): Promise<LullabyResult> {
     const { includeAudio, preferTts, timerSeconds } = parseRequest(input);
     const track = includeAudio ? await this.track(preferTts) : null;
+    const rightsNote =
+      track?.source === 'speechify_tts'
+        ? 'Original Stablekeeper verses narrated via Speechify TTS.'
+        : track?.source === 'gemini_tts'
+          ? 'Original Stablekeeper verses narrated via Gemini TTS.'
+          : 'Original Stablekeeper verses and music-box melody.';
     return {
       ...song,
       id: track?.id ?? crypto.randomUUID(),
@@ -137,7 +168,7 @@ export class LullabyService {
       durationSeconds: track?.duration ?? 0,
       defaultVolume: 0.35,
       timerSeconds,
-      rightsNote: 'Original Stablekeeper verses and music-box melody.',
+      rightsNote,
       fallbackNotice:
         preferTts && track?.source === 'gentle_chimes'
           ? 'Speech is unavailable. Soft local chimes are ready.'

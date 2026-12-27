@@ -27,7 +27,7 @@ export type ConnectorSourceMode = 'sprites_gateway' | 'direct_api' | 'fallback_o
 
 export type CoachMode = 'auto' | 'wind_down' | 'morning' | 'bedtime_companion';
 
-export type AudioSourceKind = 'gemini_tts' | 'gentle_chimes' | 'text_only';
+export type AudioSourceKind = 'speechify_tts' | 'gemini_tts' | 'gentle_chimes' | 'text_only';
 
 export type DemoStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 

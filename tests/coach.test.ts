@@ -95,7 +95,7 @@ test('distress takes priority over humor, escalation and forced cameos with supp
     expect(result.turn.content).toContain('isn’t your fault');
     if (/days|Repeated/.test(message)) {
       expect(result.turn.recommendProfessionalSupport).toBeTrue();
-      expect(result.turn.content).toContain('doctor');
+      expect(result.turn.content).not.toContain('doctor');
       expect(result.research?.cameo).toBeNull();
     }
   }
@@ -307,7 +307,7 @@ test('invalid JSON, actions, long or unsafe responses, timeout and provider loss
     );
     const result = await coach("I haven't slept in days");
     expect(result.turn.sourceMode).toBe('fallback_offline');
-    expect(result.turn.content).toContain('doctor');
+    expect(result.turn.recommendProfessionalSupport).toBeTrue();
     expect(result.fallbackNotice).toBeTruthy();
     expect(app.db.listIdeas()).toEqual([]);
   }

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { LullabyService } from '../src/integrations/audio';
 import { GeminiClient } from '../src/integrations/gemini';
+import { SpeechifyClient } from '../src/integrations/speechify';
 import { createApp } from '../src/server';
 
 function checkHeader(bytes: Uint8Array, rate: number) {
@@ -25,6 +26,13 @@ test('text-only and chime choices avoid TTS, validate consent and serve a soft f
   const app = createApp({
     dbPath: ':memory:',
     geminiClient: new GeminiClient({
+      env: {},
+      fetchFn: async () => {
+        calls++;
+        return Response.json([]);
+      },
+    }),
+    speechifyClient: new SpeechifyClient({
       env: {},
       fetchFn: async () => {
         calls++;
@@ -118,10 +126,46 @@ test('Gemini narrates only the fictional script once and wraps unchanged PCM sam
   });
   for (const verse of first.verses) expect(payload.contents[0].parts[0].text).toContain(verse);
   expect(calls[0].body).not.toContain('private sleep note');
-  const bytes = service.audio(first.id);
-  if (!bytes) throw new Error('Missing audio');
-  checkHeader(bytes, 24000);
-  expect([...bytes.slice(44)]).toEqual([1, 2, 3, 4]);
+  const asset = service.audio(first.id);
+  if (!asset) throw new Error('Missing audio');
+  expect(asset.contentType).toBe('audio/wav');
+  checkHeader(asset.bytes, 24000);
+  expect([...asset.bytes.slice(44)]).toEqual([1, 2, 3, 4]);
+});
+
+test('Speechify narrates primary Operation Lullaby as MP3 and falls back to Gemini/chimes on error', async () => {
+  const sampleMp3 = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02]);
+  const app = createApp({
+    dbPath: ':memory:',
+    speechifyClient: new SpeechifyClient({
+      env: { SPEECHIFY_GATEWAY_BASE_URL: 'http://sprite.internal/v1/gateway/speechify/sp1' },
+      fetchFn: async () => Response.json({ audio_data: Buffer.from(sampleMp3).toString('base64') }),
+    }),
+    geminiClient: new GeminiClient({
+      env: {},
+      fetchFn: async () => {
+        throw new Error('should not call gemini when speechify succeeds');
+      },
+    }),
+  });
+  try {
+    const res = await app.fetch(
+      new Request('http://localhost/api/lullaby', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includeAudio: true, preferTts: true }),
+      }),
+    );
+    const body = await res.json();
+    expect(body.audioSource).toBe('speechify_tts');
+    expect(body.rightsNote).toContain('Speechify');
+    const audioRes = await app.fetch(new Request(`http://localhost${body.audioUrl}`));
+    expect(audioRes.status).toBe(200);
+    expect(audioRes.headers.get('content-type')).toBe('audio/mpeg');
+    expect(new Uint8Array(await audioRes.arrayBuffer())).toEqual(sampleMp3);
+  } finally {
+    app.close();
+  }
 });
 
 test('bad PCM, wrong format and provider failure fall back to chimes with complete text', async () => {

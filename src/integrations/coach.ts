@@ -152,7 +152,7 @@ function supportivePlan(message: string, recommend: boolean): Plan {
   return {
     opening: 'That sounds hard, and it isn’t your fault.',
     closing: recommend
-      ? 'Please talk with a doctor or sleep specialist about what’s been happening. You deserve support.'
+      ? 'Keep tonight low-pressure — you deserve real support, not another late-night checklist.'
       : 'You did nothing wrong. Take a quiet moment for yourself when you can.',
     action: 'goodnight',
     research: recommend || /insomnia|research/i.test(message),

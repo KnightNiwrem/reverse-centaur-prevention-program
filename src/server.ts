@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   SleepDatabase,
   choice,
@@ -13,6 +13,7 @@ import { localDate, isInBedtimeWindow, isInWindDownWindow } from './domain/dates
 import { isInvoluntary, hasRecurringInsomnia, replaySleepHistory } from './domain/progression';
 import { DemoController } from './domain/demo';
 import { GeminiClient } from './integrations/gemini';
+import { SpeechifyClient } from './integrations/speechify';
 import { StablekeeperCoach } from './integrations/coach';
 import { LullabyService } from './integrations/audio';
 import type {
@@ -28,6 +29,7 @@ interface AppOptions {
   now?: () => Date;
   exaClient?: Pick<ExaClient, 'status' | 'researchSleepObstacle' | 'fetchBedtimeContent'>;
   geminiClient?: Pick<GeminiClient, 'status' | 'generateCoachJson' | 'synthesizeTtsWav'>;
+  speechifyClient?: Pick<SpeechifyClient, 'status' | 'synthesizeSpeech'>;
   publicDir?: string;
 }
 
@@ -81,15 +83,32 @@ export function createApp(options: AppOptions = {}) {
   const db = new SleepDatabase(options.dbPath, clock);
   const exa = options.exaClient ?? new ExaClient({ db, now: () => clock().getTime() });
   const gemini = options.geminiClient ?? new GeminiClient({ now: () => clock().getTime() });
+  const audioCacheDir =
+    options.dbPath && options.dbPath !== ':memory:'
+      ? join(dirname(options.dbPath), 'audio')
+      : options.dbPath === ':memory:'
+        ? undefined
+        : join(dirname(process.env.RCPP_DB_PATH ?? './data/rcpp.sqlite'), 'audio');
+  const speechify =
+    options.speechifyClient ??
+    new SpeechifyClient({ cacheDir: audioCacheDir, now: () => clock().getTime() });
   const coach = new StablekeeperCoach(db, gemini, exa);
-  const lullaby = new LullabyService(gemini);
+  const lullaby = new LullabyService(gemini, speechify);
   const demo = new DemoController(db, coach, exa, dashboard);
   const publicDir = options.publicDir ?? join(import.meta.dir, '../public');
   const script = browserScript().catch(() => null);
 
   async function connectorStatus() {
-    const [sources, models] = await Promise.all([exa.status(), gemini.status()]);
-    return { ...sources, ...models };
+    const [sources, models, ttsPrimary] = await Promise.all([
+      exa.status(),
+      gemini.status(),
+      speechify.status(),
+    ]);
+    return {
+      ...sources,
+      ...models,
+      tts: ttsPrimary.configured ? ttsPrimary : models.tts,
+    };
   }
 
   async function dashboard(now: Date): Promise<DashboardState> {
@@ -130,8 +149,10 @@ export function createApp(options: AppOptions = {}) {
         outboundExaPolicy:
           'Research and bedtime requests send only general topic keywords and public source URLs to Exa.',
         outboundLlmPolicy: connectors.llm.configured
-          ? 'Gemini receives your current coach message, recent editable memories, avatar stage, bedtime window, tone and summary counts. Leave identifying details out of messages and memories. Optional speech sends only fictional verses.'
-          : 'Coach replies stay local. No profile, sleep notes or memories are sent to a model.',
+          ? 'Gemini receives your current coach message, recent editable memories, avatar stage, bedtime window, tone and summary counts. Leave identifying details out of messages and memories. Optional speech sends only fixed fictional verses.'
+          : connectors.tts.configured
+            ? 'Coach replies stay local. No profile, sleep notes or memories are sent to a model. Optional Operation Lullaby speech sends only fixed fictional verses.'
+            : 'Coach replies stay local. No profile, sleep notes or memories are sent to a model.',
         canResetAllData: true,
       },
     };
@@ -283,11 +304,11 @@ export function createApp(options: AppOptions = {}) {
     if (method === 'GET' && audioMatch) {
       const audio = lullaby.audio(audioMatch[1]);
       if (!audio) return errorResponse(404, 'Audio not found.');
-      return new Response(audio.slice(), {
+      return new Response(audio.bytes.slice(), {
         headers: {
-          'Content-Type': 'audio/wav',
+          'Content-Type': audio.contentType,
           'Cache-Control': 'public, max-age=3600',
-          'Content-Length': String(audio.byteLength),
+          'Content-Length': String(audio.bytes.byteLength),
         },
       });
     }

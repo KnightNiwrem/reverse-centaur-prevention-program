@@ -36,8 +36,10 @@ async function api(method: string, path: string, data?: unknown, status = 200) {
   expect(result.status).toBe(status);
   expect(result.headers.get('content-type')).toContain('application/json');
   const body = await result.json();
-  if (status >= 400)
-    expect(body.error).toMatchObject({ code: expect.any(String), message: expect.any(String) });
+  if (status >= 400) {
+    expect(typeof body.error?.code).toBe('string');
+    expect(typeof body.error?.message).toBe('string');
+  }
   return body;
 }
 

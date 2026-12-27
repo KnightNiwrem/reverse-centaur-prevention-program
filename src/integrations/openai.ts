@@ -172,7 +172,7 @@ export class OpenAiClient {
           headers,
           body: JSON.stringify({
             model,
-            max_completion_tokens: 220,
+            max_completion_tokens: 512,
             response_format: {
               type: 'json_schema',
               json_schema: {

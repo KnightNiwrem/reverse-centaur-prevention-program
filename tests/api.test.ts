@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { ExaClient } from '../src/integrations/exa';
+import { createApp } from '../src/server';
+
+const now = () => new Date('2026-12-20T06:14:00Z');
+const profile = {
+  displayName: 'Ada',
+  timezone: 'America/Los_Angeles',
+  goalMinutes: 480,
+  bedtimeStart: '22:00',
+  bedtimeEnd: '07:00',
+  routineNotes: 'Read',
+  commonTriggers: ['coding'],
+  playfulMode: true,
+  festiveSweater: true,
+  nightModeOverride: 'auto',
+};
+const excellent = { durationMinutes: 480, quality: 5, causeCategory: 'rested' };
+const coding = { durationMinutes: 240, quality: 1, causeCategory: 'ai_rabbit_hole' };
+const idea = { title: 'Starter CI', essence: 'Observe bubbles', morningNextStep: 'Take a photo' };
+const memory = { category: 'helpful_habit', content: 'Read on paper' };
+let app: ReturnType<typeof createApp>;
+beforeEach(() => {
+  const exaClient = new ExaClient({
+    env: { EXA_GATEWAY_BASE_URL: 'https://example.com/private-id' },
+    fetchFn: async () =>
+      Response.json({
+        results: [
+          { url: 'https://www.cdc.gov/sleep/', title: 'Quiet time', text: 'A quiet moment.' },
+        ],
+      }),
+  });
+  app = createApp({ dbPath: ':memory:', now, exaClient });
+});
+afterEach(() => app.close());
+
+async function api(method: string, path: string, data?: unknown, status = 200) {
+  const result = await app.fetch(
+    new Request(`http://localhost/api/${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  );
+  expect(result.status).toBe(status);
+  expect(result.headers.get('content-type')).toContain('application/json');
+  const body = await result.json();
+  if (status >= 400)
+    expect(body.error).toMatchObject({ code: expect.any(String), message: expect.any(String) });
+  return body;
+}
+
+test('health, dashboard, connector and static entry points', async () => {
+  const health = await api('GET', 'health');
+  expect(health.status).toBe('ok');
+  expect(health.now).toBe(now().toISOString());
+  expect(health.connectors).toEqual(await api('GET', 'integrations/status'));
+  expect(JSON.stringify(health)).not.toContain('private-id');
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    profile: { onboarded: false },
+    avatar: { score: 50 },
+    todayLocalDate: '2026-12-20',
+    recentReports: [],
+    latestFeedback: null,
+    demoActive: false,
+    privacy: { canResetAllData: true },
+  });
+  for (const [path, type] of [
+    ['/', 'text/html'],
+    ['/styles.css', 'text/css'],
+    ['/assets/app.js', 'javascript'],
+  ]) {
+    const response = await app.fetch(new Request(`http://localhost${path}`));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain(type);
+  }
+  await api('GET', 'unknown', undefined, 404);
+});
+
+test('onboarding defaults check-ins to local wake date, handles concurrent retries, edits, deletion', async () => {
+  const saved = await api('PUT', 'profile', profile);
+  expect(saved.profile).toMatchObject({ ...profile, onboarded: true });
+  expect(saved.todayLocalDate).toBe('2026-12-19');
+  expect((await api('GET', 'dashboard')).isBedtimeWindow).toBeTrue();
+  await api('POST', 'sleep', { ...coding, localDate: '2026-12-20' }, 422);
+  const submissions = await Promise.all(
+    Array.from({ length: 8 }, () => api('POST', 'sleep', coding)),
+  );
+  expect(submissions.filter((item) => !item.unchanged)).toHaveLength(1);
+  const initial = submissions[0];
+  expect(initial.report.localDate).toBe(saved.todayLocalDate);
+  expect(initial.feedback).toMatchObject({
+    tone: 'playful',
+    stageChanged: true,
+    recommendProfessionalSupport: false,
+  });
+  expect(initial.feedback.factualSummary).toContain('4h 0m vs 8h 0m');
+  expect(initial.feedback.factualSummary).toContain('-20.00');
+  expect(initial.avatar.score).toBe(30);
+  expect((await api('GET', 'sleep')).reports).toHaveLength(1);
+  const correction = await api('POST', 'sleep', excellent);
+  expect(correction.report.id).toBe(initial.report.id);
+  expect(correction.avatar.score).toBe(70);
+  expect((await api('GET', 'dashboard')).latestFeedback).toEqual(correction.feedback);
+  const removed = await api('DELETE', 'sleep/2026-12-19');
+  expect(removed).toMatchObject({ deleted: true, avatar: { score: 50 }, reports: [] });
+});
+
+test('involuntary check-ins keep the same score, suppress jokes and surface support on recurrence', async () => {
+  for (const causeCategory of ['illness', 'emergency', 'insomnia']) {
+    const first = await api('POST', 'sleep', { ...coding, causeCategory, localDate: '2026-12-17' });
+    expect(first.avatar.score).toBe(30);
+    expect(first.feedback).toMatchObject({
+      tone: 'compassionate',
+      recommendProfessionalSupport: false,
+      clarificationPrompt: null,
+    });
+    expect(first.feedback.stablekeeperMessage).not.toMatch(/stable|horse|machine|agent|hay/i);
+  }
+  const result = await api('POST', 'sleep', { ...coding, causeCategory: 'insomnia' });
+  expect(result.feedback.recommendProfessionalSupport).toBeTrue();
+  expect(result.feedback.tonightNextStep).toContain('doctor');
+  expect(
+    (await api('POST', 'research', { obstacle: 'coding', distressMode: false })).cameo,
+  ).toBeNull();
+  await api('PUT', 'profile', { ...profile, playfulMode: false });
+  const other = await api('POST', 'sleep', { ...coding, causeCategory: 'other' });
+  expect(other.feedback.tone).toBe('gentle');
+  expect(other.feedback.clarificationPrompt).toBeTruthy();
+  const noted = await api('POST', 'sleep', {
+    ...coding,
+    causeCategory: 'other',
+    helpfulNote: 'Reading',
+  });
+  expect(noted.feedback.clarificationPrompt).toBeNull();
+});
+
+test('recurring insomnia with low quality gets support even after a good first report', async () => {
+  await api('POST', 'sleep', { ...excellent, localDate: '2026-12-18', causeCategory: 'insomnia' });
+  const result = await api('POST', 'sleep', {
+    ...excellent,
+    quality: 2,
+    causeCategory: 'insomnia',
+  });
+  expect(result.avatar.recentPoorInvoluntaryCount).toBe(1);
+  expect(result.feedback.recommendProfessionalSupport).toBeTrue();
+  expect((await api('GET', 'dashboard')).latestFeedback).toEqual(result.feedback);
+});
+
+test('dashboard caps recent history and displays actual movement within a stage', async () => {
+  for (let day = 1; day <= 15; day++) {
+    await api('POST', 'sleep', {
+      ...excellent,
+      localDate: `2026-12-${String(day).padStart(2, '0')}`,
+    });
+  }
+  const result = await api('GET', 'dashboard');
+  expect(result.recentReports).toHaveLength(14);
+  expect(result.recentReports[0].localDate).toBe('2026-12-15');
+  expect(result.recentReports.at(-1).localDate).toBe('2026-12-02');
+  expect(result.avatar.totalReports).toBe(15);
+  expect(result.latestFeedback.factualSummary).toContain('0.00');
+  expect(result.latestFeedback.stageChanged).toBeFalse();
+});
+
+test('night capture closes the loop and ideas and memories are editable and deletable', async () => {
+  const saved = await api('POST', 'ideas', idea);
+  expect(saved.idea).toMatchObject({ ...idea, capturedLocalTime: '06:14', status: 'inbox' });
+  expect(saved.closureMessage).toContain('Goodnight');
+  expect(saved.closureMessage).not.toContain('?');
+  const updated = await api('PATCH', `ideas/${saved.idea.id}`, { title: 'New', status: 'done' });
+  expect(updated.idea).toMatchObject({ title: 'New', status: 'done' });
+  expect((await api('GET', 'ideas')).ideas).toEqual([updated.idea]);
+  expect((await api('DELETE', `ideas/${saved.idea.id}`)).deleted).toBeTrue();
+  expect((await api('GET', 'ideas')).ideas).toEqual([]);
+  const recorded = (await api('POST', 'memories', memory)).memory;
+  const change = await api('PATCH', `memories/${recorded.id}`, {
+    category: 'preference',
+    content: 'Book',
+  });
+  expect(change.memory).toMatchObject({ category: 'preference', content: 'Book' });
+  expect((await api('GET', 'memories')).memories).toEqual([change.memory]);
+  expect((await api('DELETE', `memories/${recorded.id}`)).deleted).toBeTrue();
+  expect((await api('GET', 'memories')).memories).toEqual([]);
+});
+
+test('research and bedtime endpoints pass safe contexts and preserve source labels', async () => {
+  await api('PUT', 'profile', { ...profile, nightModeOverride: 'day' });
+  const result = await api('POST', 'research', { obstacle: 'coding' });
+  expect(result.sourceMode).toBe('sprites_gateway');
+  expect(result.citations).toHaveLength(1);
+  expect(result.cameo).toBeTruthy();
+  const calm = await api('POST', 'bedtime-content', { interest: 'birds', kind: 'fact' });
+  expect(calm).toMatchObject({
+    kind: 'fact',
+    citation: { domain: 'www.cdc.gov' },
+    sourceMode: 'sprites_gateway',
+  });
+  const offline = createApp({
+    dbPath: ':memory:',
+    now,
+    exaClient: new ExaClient({ env: {}, fetchFn: async () => Response.json({ connections: [] }) }),
+  });
+  try {
+    const status = await offline.fetch(new Request('http://localhost/api/integrations/status'));
+    expect((await status.json()).exa.mode).toBe('fallback_offline');
+  } finally {
+    offline.close();
+  }
+});
+
+test('bad JSON, missing fields and invalid values give structured errors without partial writes', async () => {
+  const malformed = await app.fetch(
+    new Request('http://localhost/api/sleep', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{',
+    }),
+  );
+  expect(malformed.status).toBe(400);
+  expect((await malformed.json()).error.code).toBe('bad_request');
+  await api('POST', 'sleep', [], 400);
+  await api('PUT', 'profile', { ...profile, timezone: 'invalid' }, 422);
+  await api('POST', 'sleep', { durationMinutes: 0 }, 422);
+  await api('POST', 'sleep', { ...coding, localDate: '2026-04-31' }, 422);
+  await api('POST', 'ideas', { ...idea, capturedLocalTime: '25:00' }, 422);
+  await api('POST', 'memories', { ...memory, category: 'unknown' }, 422);
+  await api('PATCH', 'ideas/no-such-id', { status: 'reviewed' }, 404);
+  await api('POST', 'research', { obstacle: 'coding', distressMode: 0 }, 422);
+  await api('POST', 'bedtime-content', { kind: 'movie' }, 422);
+  expect((await api('GET', 'dashboard')).profile.onboarded).toBeFalse();
+});
+
+test('privacy reset requires explicit confirmation and returns a fresh dashboard', async () => {
+  await api('PUT', 'profile', profile);
+  await api('POST', 'sleep', { ...coding, durationMinutes: 0 });
+  await api('POST', 'ideas', idea);
+  await api('POST', 'memories', memory);
+  await api('POST', 'privacy/reset', { confirm: 'true' }, 422);
+  expect((await api('GET', 'dashboard')).avatar.totalReports).toBe(1);
+  const result = await api('POST', 'privacy/reset', { confirm: true });
+  expect(result.reset).toBeTrue();
+  expect(result.dashboard).toMatchObject({
+    profile: { onboarded: false, displayName: '' },
+    recentReports: [],
+    ideas: [],
+    memories: [],
+    avatar: { score: 50 },
+    latestFeedback: null,
+  });
+  expect(await api('GET', 'dashboard')).toEqual(result.dashboard);
+});

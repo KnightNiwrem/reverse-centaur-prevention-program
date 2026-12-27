@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, test, expect } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SleepDatabase, InputError } from '../src/db/database';
+
+const now = new Date('2026-12-20T01:10:00Z');
+const excellent = { durationMinutes: 480, quality: 5, causeCategory: 'rested' };
+const poor = { durationMinutes: 240, quality: 1, causeCategory: 'insomnia' };
+const idea = { title: 'Sourdough CI', essence: 'Test starter', morningNextStep: 'Feed starter' };
+const memory = { category: 'preference', content: 'Quiet evenings' };
+let directory: string;
+let path: string;
+let db: SleepDatabase;
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), 'rcpp-backend-'));
+  path = join(directory, 'nested', 'rcpp.sqlite');
+  db = new SleepDatabase(path, () => now);
+});
+afterEach(() => {
+  db.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test('profile, history and inbox survive a full close and reopen', () => {
+  const profile = db.updateProfile({
+    ...db.getOrCreateProfile(),
+    displayName: 'Ada',
+    timezone: 'America/New_York',
+    commonTriggers: ['coding'],
+  });
+  const result = db.upsertSleepReport(poor);
+  expect(result.report.localDate).toBe('2026-12-19');
+  const captured = db.createIdea(idea);
+  expect(captured.capturedLocalTime).toBe('20:10');
+  const saved = db.createMemory(memory);
+  db.close();
+  db = new SleepDatabase(path, () => now);
+  expect(db.getOrCreateProfile()).toEqual(profile);
+  expect(db.getSleepHistory()).toEqual({ reports: [result.report], avatar: result.avatar });
+  expect(db.listIdeas()).toEqual([captured]);
+  expect(db.listMemories()).toEqual([saved]);
+});
+
+test('independent writers share one wake date, retry does not touch updatedAt', () => {
+  const other = new SleepDatabase(path, () => new Date('2026-12-20T12:00:00Z'));
+  try {
+    const initial = db.upsertSleepReport(poor);
+    expect(initial.avatar.score).toBe(30);
+    const retry = other.upsertSleepReport({ ...poor, localDate: '2026-12-20', helpfulNote: '' });
+    expect(retry).toEqual({ ...initial, unchanged: true });
+    const correction = other.upsertSleepReport(excellent);
+    expect(correction.report.id).toBe(initial.report.id);
+    expect(correction.unchanged).toBeFalse();
+    expect(db.getSleepHistory().avatar).toMatchObject({ score: 70, totalReports: 1 });
+  } finally {
+    other.close();
+  }
+});
+
+test('profile revisions preserve snapshots for edits while new dates use new settings', () => {
+  const first = db.upsertSleepReport({ ...poor, localDate: '2026-12-18' });
+  db.updateProfile({
+    ...db.getOrCreateProfile(),
+    goalMinutes: 600,
+    timezone: 'America/Los_Angeles',
+  });
+  expect(db.getSleepHistory().reports).toEqual([first.report]);
+  const edit = db.upsertSleepReport({ ...excellent, localDate: '2026-12-18' });
+  expect(edit.report).toMatchObject({
+    id: first.report.id,
+    timezoneSnapshot: 'UTC',
+    goalMinutesSnapshot: 480,
+    scoreAfterHundredths: 7000,
+  });
+  const next = db.upsertSleepReport(excellent);
+  expect(next.report).toMatchObject({
+    localDate: '2026-12-19',
+    timezoneSnapshot: 'America/Los_Angeles',
+    goalMinutesSnapshot: 600,
+    classification: 'poor',
+    scoreAfterHundredths: 5100,
+  });
+  expect(() => db.upsertSleepReport({ ...poor, localDate: '2026-12-20' })).toThrow(InputError);
+});
+
+test('backfill, edit and delete replay all subsequent dates and restore baseline', () => {
+  const date = '2026-12-01';
+  db.upsertSleepReport(excellent);
+  const backfill = db.upsertSleepReport({ ...poor, localDate: date });
+  expect(backfill.report.scoreAfterHundredths).toBe(3000);
+  expect(backfill.avatar.score).toBe(54);
+  expect(db.getSleepHistory().reports[0].scoreBeforeHundredths).toBe(3000);
+  expect(db.upsertSleepReport({ ...excellent, localDate: date }).avatar.score).toBe(86);
+  expect(db.deleteSleepReport(date).avatar.score).toBe(70);
+  expect(db.deleteSleepReport(date).deleted).toBeFalse();
+  expect(db.deleteSleepReport('2026-12-20')).toMatchObject({
+    deleted: true,
+    avatar: { score: 50, totalReports: 0 },
+    reports: [],
+  });
+});
+
+test('validation is atomic across profile, check-in, idea and memory edits', () => {
+  const profile = db.getOrCreateProfile();
+  for (const change of [
+    { timezone: 'Nowhere/Zero' },
+    { goalMinutes: 0 },
+    { goalMinutes: 1441 },
+    { bedtimeEnd: '25:00' },
+    { commonTriggers: [null] },
+    { playfulMode: 'yes' },
+    { nightModeOverride: 'maybe' },
+  ]) {
+    expect(() => db.updateProfile({ ...profile, displayName: 'Changed', ...change })).toThrow(
+      InputError,
+    );
+  }
+  expect(db.getOrCreateProfile()).toEqual(profile);
+  const initial = db.upsertSleepReport(poor);
+  for (const change of [
+    { quality: 0 },
+    { quality: 6 },
+    { durationMinutes: -1 },
+    { durationMinutes: 1441 },
+    { durationMinutes: 0.2 },
+    { localDate: '2026-02-30' },
+    { causeCategory: 'unknown' },
+    { aiUsageNote: 42 },
+  ]) {
+    expect(() => db.upsertSleepReport({ ...excellent, ...change })).toThrow(InputError);
+  }
+  expect(db.getSleepHistory().reports).toEqual([initial.report]);
+  const captured = db.createIdea(idea);
+  expect(() => db.updateIdea(captured.id, { title: 'New', status: 'lost' })).toThrow(InputError);
+  expect(db.listIdeas()).toEqual([captured]);
+  const saved = db.createMemory(memory);
+  expect(() => db.updateMemory(saved.id, { content: 'New', category: 'private' })).toThrow(
+    InputError,
+  );
+  expect(db.listMemories()).toEqual([saved]);
+});
+
+test('cache TTL expires at the deadline and reset clears all user state, cache and demo flags', () => {
+  let time = 0;
+  const timed = new SleepDatabase(path, () => new Date(time));
+  try {
+    timed.setCachedExa('sleep', [], 100);
+    time = 99;
+    expect(timed.getCachedExa('sleep')).toEqual([]);
+    time = 100;
+    expect(timed.getCachedExa('sleep')).toBeNull();
+  } finally {
+    timed.close();
+  }
+  db.updateProfile({ ...db.getOrCreateProfile(), displayName: 'Test' });
+  db.createIdea(idea);
+  db.createMemory(memory);
+  db.upsertSleepReport(excellent);
+  db.setCachedExa('public', [], 60000);
+  const sql = new Database(path);
+  sql.exec("INSERT INTO app_meta VALUES ('demo_active','true'),('demo_scenario_label','trial')");
+  sql.close();
+  expect(db.demoState()).toEqual({ demoActive: true, demoScenarioLabel: 'trial' });
+  expect(db.resetAllData()).toMatchObject({
+    profile: { displayName: '', onboarded: false },
+    reports: [],
+    avatar: { score: 50 },
+  });
+  expect(db.listIdeas()).toEqual([]);
+  expect(db.listMemories()).toEqual([]);
+  expect(db.getCachedExa('public')).toBeNull();
+  expect(db.demoState()).toEqual({ demoActive: false, demoScenarioLabel: null });
+});
+
+test('inclusive minute limits and both idea capture time formats are accepted', () => {
+  const profile = db.getOrCreateProfile();
+  db.updateProfile({ ...profile, goalMinutes: 1 });
+  expect(db.upsertSleepReport({ ...poor, durationMinutes: 0 }).report.goalMinutesSnapshot).toBe(1);
+  db.updateProfile({ ...profile, goalMinutes: 1440 });
+  const fullDay = db.upsertSleepReport({
+    ...excellent,
+    localDate: '2026-12-19',
+    durationMinutes: 1440,
+  });
+  expect(fullDay.report.classification).toBe('excellent');
+  expect(db.createIdea({ ...idea, capturedAtHour: 2 }).capturedLocalTime).toBe('02:00');
+  expect(db.createIdea({ ...idea, capturedLocalTime: '02:14' }).capturedLocalTime).toBe('02:14');
+});

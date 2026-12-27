@@ -77,6 +77,10 @@ export function classifyDistress(
   return { distressLevel: elevated ? 'elevated_support' : 'none', recommendProfessionalSupport };
 }
 
+/** Shown apart from the conversation while urgent guidance is active. */
+export const SAFETY_NOTICE =
+  'Please seek immediate real-world help. This chat cannot contact emergency services for you.';
+
 const emergency = 'Please call your local emergency services now.';
 const crisisLine =
   'If you are in the US, you can also call or text 988 for crisis support. Elsewhere, contact your local crisis line.';

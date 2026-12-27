@@ -13,6 +13,7 @@ import { selectMareCameo } from '../domain/cameos';
 import {
   classifyDistress,
   type Distress,
+  SAFETY_NOTICE,
   safeCrisisReply,
   safetyGuidance,
   safetyInstructions,
@@ -451,9 +452,7 @@ export class StablekeeperCoach {
         profileRevision,
         fallbackNotice:
           reply.sourceMode === 'deterministic_safety' ? 'Offline safety guidance.' : null,
-        safetyNotice: acute
-          ? 'Please seek immediate real-world help. This chat cannot contact emergency services for you.'
-          : null,
+        safetyNotice: acute ? SAFETY_NOTICE : null,
         providerError: result.ok ? null : result.message,
       };
     });

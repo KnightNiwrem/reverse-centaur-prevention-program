@@ -3,6 +3,11 @@ import type { AvatarStage } from '../domain/types.ts';
 export interface AvatarRenderOptions {
   nightMode: boolean;
   festiveSweater: boolean;
+  /**
+   * Names one place on the page. Give each place that shows avatars its own, because an SVG whose
+   * ids repeat those of a hidden one loses its gradients and clipping.
+   */
+  idScope?: string;
 }
 
 const INK = '#2b1b12';
@@ -630,7 +635,15 @@ export function renderAvatarSvg(stage: AvatarStage, options: AvatarRenderOptions
   const scene: Scene = {
     nightMode: options.nightMode,
     sweater: options.festiveSweater ? sweaterPalette : null,
-    idPrefix: `avatar-${stage}-${options.nightMode ? 'night' : 'day'}${options.festiveSweater ? '-festive' : ''}`,
+    idPrefix: [
+      options.idScope,
+      'avatar',
+      stage,
+      options.nightMode ? 'night' : 'day',
+      options.festiveSweater && 'festive',
+    ]
+      .filter(Boolean)
+      .join('-'),
   };
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-label="${description}" data-stage="${stage}">` +

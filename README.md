@@ -8,6 +8,11 @@ Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three **Sprites 
 
 ## What It Does
 
+The whole app is one screen: a conversation with the Stablekeeper, with your avatar and saved spaces beside it (in a drawer on a phone).
+
+- **Chat first:** Ask, vent or say how you slept. When you describe a night or a sleep goal, the Stablekeeper opens the matching form already filled in; nothing is saved until you confirm it. Saved nights, parked ideas, research and bedtime reading appear as cards in the conversation.
+- **Shortcuts that skip the model:** The buttons under the conversation (and the **+** menu) log a night, set your goal, park an idea, search Exa or fetch a reading directly.
+- **Your Stable:** Morning Inbox, Sleep History, Sleep Goals and Privacy & Data open from the sidebar without a model call.
 - **Deterministic 5-Stage Living Avatar:** A continuous internal score (`0.00–100.00`) maps deterministically across five custom-illustrated SVG stages — _Reverse Centaur_, _Horse-Headed Apprentice_, _Human_, _Centaur in Training_, and _True Centaur_ — with reversible rolling recovery, exact per-night explanations, and an opt-in Hack-mas _Festive Stable Sweater_ toggle.
 - **Affectionate Stablekeeper Coach & Midnight Idea Inbox:** An OpenAI agent that can look up sleep research, park a 2 a.m. idea with one next step for morning, fetch quiet bedtime reading and offer Operation Lullaby. By day it helps review the inbox and plan the evening; at night it winds the conversation down instead of inviting a brainstorming rabbit hole. Each reply is labelled with who wrote it.
 - **Compassion Over Blame:** Poor sleep always moves the avatar regardless of cause (including involuntary insomnia, illness, or family emergencies), while the Stablekeeper switches deterministically to warm, blame-free support, suppresses jokes and cameos, and suggests real-world professional support when sleep difficulty persists.
@@ -15,15 +20,15 @@ Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites**, using three **Sprites 
 - **Exa-Backed Sleep Research & Bedtime Companion:** Retrieves reputable clinical and public-health sleep guidance with citations, and calming bedtime reading. Retrieved pages are treated strictly as untrusted data.
 - **Chief Safety Mare Cameos:** Occasional brief satirical appearances by an overly serious fictional equine adviser (always immediately overruled by the Stablekeeper; never blocks research, help, or rest; hard-suppressed during distress, muted mode, or wind-down closure).
 - **Operation Lullaby:** A consented, dark, full-screen wind-down with original verses, optional **Speechify** narration (voice `alec`, cached on disk so replays use no extra characters), 35% default volume, sleep timer, immediate stop, fade-out, and complete text-only support.
-- **Guided 8-Step Demo Tour:** A `"Simulated Demo Data"` showcase of the full arc, offered on the first visit and from the top bar. It runs entirely on scripted content and a pre-recorded Speechify lullaby, making no OpenAI, Exa or Speechify calls. Each browser session gets its own demo profile, which never reads or changes your personal data and can be reset on its own.
+- **Guided 8-Step Demo Tour:** A `"Simulated Demo Data"` showcase of the full arc, offered on the first visit, from the top bar and from the sidebar. It runs entirely on scripted content and a pre-recorded Speechify lullaby, making no OpenAI, Exa or Speechify calls. Each browser session gets its own demo profile, which never reads or changes your personal data and can be reset on its own.
 
 ### When a provider is unavailable
 
-There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the idea inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby says so plainly, keeps the provider's error under **What happened**, and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
+There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the Morning Inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby says so plainly, keeps the provider's error under **What happened**, and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
 
 ## Architecture
 
-- **Runtime:** Single Bun TypeScript server (`src/main.ts`, `Bun.serve`, default port `8080`, `0.0.0.0`) bundling the TypeScript browser UI (`src/web/app.ts`) on startup.
+- **Runtime:** Single Bun TypeScript server (`src/main.ts`, `Bun.serve`, default port `8080`, `0.0.0.0`) bundling the TypeScript browser UI (`src/web/app.ts`) on startup. The UI uses no framework: `shell.ts` handles layout and navigation, `stable-store.ts` holds the saved data on screen, `profile-panels.ts` connects the conversation and saved spaces to it, and `views/` draws each part.
 - **Persistence:** Local SQLite (`bun:sqlite`, WAL mode) on the Sprite's persistent filesystem (`RCPP_DB_PATH`, default `./data/rcpp.sqlite`), surviving Sprite sleep and restart.
 - **Zero-Key Sprites Connectors:** Each provider is discovered through the Sprites gateway, so no API keys live in the Sprite.
   - **OpenAI** (`src/integrations/openai.ts`): Calls `POST /v1/responses` with validated function tools. The model and reasoning effort are configurable (`OPENAI_MODEL`, default `gpt-6.1-terra`; `OPENAI_REASONING_EFFORT`, default `low`).
@@ -82,4 +87,4 @@ The script syncs the app to `/home/sprite/app`, stores SQLite and cached lullaby
 - Single-user architecture: everyone who can open the app shares one personal profile, so keep your Sprite URL private (`auth: sprite`) and use only synthetic data in public demos.
 - The coach sends your message and limited coaching context, including editable memories and a summary of recent sleep, to OpenAI. Leave identifying details out of messages and memories.
 - Exa queries send only sanitized topical keywords (no names or personal notes). Speechify receives only the fixed fictional lullaby script.
-- Memories can be inspected, edited, or deleted, and all personal data can be erased from the in-app **Privacy & data** dialog. During the demo, that dialog resets only the simulated session.
+- Memories can be inspected, edited, or deleted, and all personal data can be erased from the in-app **Privacy & Data** dialog. During the demo, that dialog resets only the simulated session.

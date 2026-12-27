@@ -1,0 +1,258 @@
+import type {
+  CoachMessageResult,
+  CoachSourceMode,
+  CoachTurn,
+  DashboardState,
+  ProviderConnectionMode,
+} from '../../domain/types.ts';
+import { ApiError, api, createClientRequestIds } from '../api.ts';
+import { button, el, reconcileChildren, runOnce, statusLine } from '../dom.ts';
+import type { View, ViewModel } from '../view.ts';
+import type { WidgetKind } from './widgets/widget-frame.ts';
+
+/** Shown when a reply or connector does not name its model. */
+const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
+
+interface ComposerDependencies {
+  onReply(result: CoachMessageResult): Promise<void>;
+  openWidget(kind: WidgetKind): void;
+  openLullaby(): void;
+}
+
+export interface Composer extends View {
+  /** Puts words in the message field for the user to edit and send, or not. */
+  prefill(message: string): void;
+  /** Closes the tools menu unless `target` is inside it. */
+  closeToolsMenu(target?: Node): void;
+  /** Takes focus when an editor is dismissed, without opening a phone's keyboard. */
+  focusTools(): void;
+}
+
+interface Tool {
+  label: string;
+  run(): void;
+}
+
+/** Says who wrote the latest reply, or, before there is one, who would write the next. */
+function provenance(
+  latest: CoachTurn | undefined,
+  { demoActive, connectors }: DashboardState,
+): { label: string; mode: CoachSourceMode | ProviderConnectionMode } {
+  if (!latest) {
+    if (demoActive) {
+      return { label: 'Scripted Demo', mode: 'demo_scripted' };
+    }
+    const { configured, model, mode } = connectors.llm;
+    return configured
+      ? { label: `OpenAI Ready · ${model ?? DEFAULT_OPENAI_MODEL}`, mode }
+      : { label: 'OpenAI Unavailable', mode: 'unavailable' };
+  }
+  switch (latest.sourceMode) {
+    case 'sprites_gateway':
+    case 'direct_api':
+      return latest.providerModel
+        ? { label: `OpenAI · ${latest.providerModel}`, mode: latest.sourceMode }
+        : { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
+    case 'demo_scripted':
+      return { label: 'Scripted Demo', mode: 'demo_scripted' };
+    case 'deterministic_safety':
+      return { label: 'Safety Guidance (Offline)', mode: 'deterministic_safety' };
+    default:
+      return { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
+  }
+}
+
+/** The dock under the conversation: shortcuts that need no model, and the message field. */
+export function createComposer(dependencies: ComposerDependencies): Composer {
+  const input = el('input', {
+    type: 'text',
+    maxlength: 500,
+    autocomplete: 'off',
+    enterkeyhint: 'send',
+    'aria-label': 'Message the stablekeeper',
+  });
+  const send = el('button', { type: 'submit', class: 'button button-primary' }, 'Send');
+  const status = statusLine();
+  const sourceBadge = el('span', { class: 'badge coach-source' });
+  const offlineHint = el(
+    'span',
+    { class: 'offline-hint', hidden: true },
+    'Check-ins, Morning Inbox, and Lullaby still work offline',
+  );
+  const requestIds = createClientRequestIds();
+  let model: ViewModel | null = null;
+  /** The last send failed because the provider, not the message, was at fault. */
+  let providerDown = false;
+
+  const logNight: Tool = {
+    label: 'Log last night',
+    run: () => dependencies.openWidget('sleep_checkin'),
+  };
+  const sleepGoals: Tool = {
+    label: 'Sleep goals',
+    run: () => dependencies.openWidget('goal_setup'),
+  };
+  const parkIdea: Tool = {
+    label: 'Park an idea',
+    run: () => dependencies.openWidget('park_idea'),
+  };
+  const research: Tool = {
+    label: 'Sleep research',
+    run: () => dependencies.openWidget('research'),
+  };
+  const reading: Tool = {
+    label: 'Bedtime reading',
+    run: () => dependencies.openWidget('bedtime_reading'),
+  };
+  const lullaby: Tool = { label: 'Operation Lullaby', run: () => dependencies.openLullaby() };
+
+  /** At most three shortcuts, and fewer things to do as the night goes on. */
+  const shortcuts = {
+    day: [logNight, parkIdea, research],
+    night: [parkIdea, reading, lullaby],
+  };
+
+  const chips = el('div', { class: 'composer-chips' });
+  const chipButtons = new Map<Tool, HTMLButtonElement>();
+  const menuSummary = el('summary', { class: 'button', 'aria-label': 'Tools' }, '+');
+  const menuPanel = el('div', { class: 'tools-menu-panel' });
+  const menu = el('details', { class: 'tools-menu' }, menuSummary, menuPanel);
+  const menuButtons = new Map<Tool, HTMLButtonElement>();
+  for (const tool of [logNight, sleepGoals, parkIdea, research, reading, lullaby]) {
+    chipButtons.set(tool, button(tool.label, tool.run, { class: 'chip-button' }));
+    menuButtons.set(
+      tool,
+      button(
+        tool.label,
+        () => {
+          // Dialogs opened by a tool return focus to the summary once the menu has closed.
+          menuSummary.focus();
+          menu.open = false;
+          tool.run();
+        },
+        { class: 'button button-quiet' },
+      ),
+    );
+  }
+  menuPanel.append(...menuButtons.values());
+  menu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && menu.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      menu.open = false;
+      menuSummary.focus();
+    }
+  });
+
+  const form = el('form', { novalidate: true, class: 'composer-form' }, menu, input, send);
+
+  function renderSource(): void {
+    if (!model) {
+      return;
+    }
+    const latest = model.dashboard.coachHistory.findLast((turn) => turn.role === 'assistant');
+    const { label, mode } = providerDown
+      ? { label: 'OpenAI Unavailable', mode: 'unavailable' }
+      : provenance(latest, model.dashboard);
+    sourceBadge.textContent = label;
+    sourceBadge.dataset.mode = mode;
+    offlineHint.hidden = !providerDown;
+  }
+
+  function sendMessage(message: string): void {
+    void runOnce(send, status, async () => {
+      providerDown = false;
+      renderSource();
+      status.show('The stablekeeper is thinking, briefly…');
+      const nightMode = model?.nightMode ?? false;
+      const result = await api
+        .sendCoachMessage({
+          message,
+          mode: nightMode ? 'wind_down' : 'auto',
+          nightMode,
+          clientRequestId: requestIds.idFor(message),
+        })
+        .catch((error: unknown) => {
+          // A rejected message or a stale page says nothing about the coach being away.
+          providerDown = error instanceof ApiError && error.status >= 500;
+          renderSource();
+          throw error;
+        });
+      requestIds.rotate();
+      if (input.value.trim() === message) {
+        input.value = '';
+      }
+      if (result.safetyNotice && result.providerError) {
+        // Plain words: the failure matters less than the guidance above it.
+        status.show('The AI coach could not answer just now, so this is built-in safety guidance.');
+      } else if (result.fallbackNotice) {
+        status.show(result.fallbackNotice);
+      } else {
+        status.clear();
+      }
+      await dependencies.onReply(result);
+    });
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message) {
+      status.show('Write a few words first, or pick a shortcut.', 'error');
+      return;
+    }
+    sendMessage(message);
+  });
+
+  const element = el(
+    'div',
+    { class: 'chat-dock' },
+    chips,
+    form,
+    el('p', { class: 'composer-meta' }, sourceBadge, offlineHint),
+    status.element,
+  );
+
+  return {
+    element,
+    render(next) {
+      model = next;
+      const { nightMode, acuteCrisis } = next;
+      // Casual shortcuts have no place beside an emergency; writing still works.
+      chips.hidden = acuteCrisis;
+      menu.hidden = acuteCrisis;
+      if (acuteCrisis) {
+        menu.open = false;
+      }
+      reconcileChildren(
+        chips,
+        shortcuts[nightMode ? 'night' : 'day'].flatMap((tool) => chipButtons.get(tool) ?? []),
+      );
+      const lullabyItem = menuButtons.get(lullaby);
+      if (lullabyItem) {
+        lullabyItem.hidden = !nightMode;
+      }
+      input.setAttribute(
+        'placeholder',
+        acuteCrisis
+          ? 'Write a message'
+          : nightMode
+            ? 'A few words, then bed…'
+            : 'Ask the stablekeeper, or tell me how you slept…',
+      );
+      renderSource();
+    },
+    prefill(message) {
+      input.value = message.slice(0, 500);
+      input.focus();
+    },
+    closeToolsMenu(target) {
+      if (!target || !menu.contains(target)) {
+        menu.open = false;
+      }
+    },
+    focusTools() {
+      menuSummary.focus();
+    },
+  };
+}

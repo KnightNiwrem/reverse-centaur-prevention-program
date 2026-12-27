@@ -6,6 +6,7 @@ import type {
   DashboardState,
   DemoBeatInfo,
   DemoStepNumber,
+  ExaResearchResult,
   LullabyResult,
   MareCameo,
   SleepReport,
@@ -13,18 +14,21 @@ import type {
 import { ApiError, api, createClientRequestIds } from '../src/web/api.ts';
 import { formatLocalDate } from '../src/web/format.ts';
 import type { ViewModel } from '../src/web/view.ts';
-import { createAvatarHero } from '../src/web/views/avatar-hero.ts';
-import { createCheckInDrafts, createCheckInView } from '../src/web/views/check-in.ts';
-import { COACH_SCENARIOS, createCoachView } from '../src/web/views/coach.ts';
+import { createResearchCard } from '../src/web/views/artifacts/research-card.ts';
+import { createAvatarCard } from '../src/web/views/avatar-card.ts';
+import { createChatStream } from '../src/web/views/chat-stream.ts';
+import { createComposer } from '../src/web/views/composer.ts';
 import { createDemoBar } from '../src/web/views/demo-bar.ts';
-import { createCompanion } from '../src/web/views/companion.ts';
-import { createIdeaInbox } from '../src/web/views/idea-inbox.ts';
-import { createLullabyCard } from '../src/web/views/lullaby-card.ts';
+import { createIdeaForm } from '../src/web/views/idea-form.ts';
 import { createLullabyOverlay, LULLABY_VOLUME } from '../src/web/views/lullaby-overlay.ts';
 import { createMemoryPrivacyView } from '../src/web/views/memory-privacy.ts';
-import { createSettingsView } from '../src/web/views/onboarding.ts';
-import { createSleepHistory } from '../src/web/views/sleep-history.ts';
+import { createSidebar } from '../src/web/views/sidebar.ts';
+import { createHistorySpace } from '../src/web/views/spaces/history.ts';
 import { createTopBar } from '../src/web/views/top-bar.ts';
+import {
+  createCheckInDrafts,
+  createCheckInWidget,
+} from '../src/web/views/widgets/sleep-check-in.ts';
 import {
   FakeElement,
   fake,
@@ -151,11 +155,13 @@ function model(change: ModelChange = {}): ViewModel {
     reports: [],
     preferences: { nightModeOverride: 'auto', festiveSweater: false },
     nightMode: false,
-    compactLayout: false,
     distressed: false,
+    acuteCrisis: false,
     quietClosure: false,
     nightFeedback: null,
     updatedEarlierDate: null,
+    destination: 'chat',
+    sidebarExpanded: true,
     ...rest,
   };
 }
@@ -222,9 +228,39 @@ describe('check-in drafts', () => {
     drafts.markSaved(TODAY, submitted);
     expect(drafts.values()).toMatchObject({ hours: '5', helpfulNote: 'typed afterwards' });
   });
+
+  test('what the coach heard fills untouched fields, adding to a saved note', () => {
+    const drafts = draftsFor();
+    drafts.edit('minutes', '45');
+    drafts.prefill({ durationMinutes: 420, causeCategory: 'rested', note: 'quiet room' });
+    expect(drafts.prefilled).toBe(true);
+    expect(drafts.values()).toMatchObject({
+      hours: '7',
+      minutes: '45',
+      causeCategory: 'rested',
+      helpfulNote: 'rain sounds\nquiet room',
+      interruptionNote: 'agent pinged at 2',
+    });
+    drafts.discardPrefill();
+    expect(drafts.prefilled).toBe(false);
+    expect(drafts.values()).toMatchObject({ hours: '5', minutes: '45', quality: '2' });
+  });
+
+  test('saving drops the prefill along with the saved edits', () => {
+    const drafts = draftsFor(new Map());
+    drafts.prefill({ durationMinutes: 420 });
+    drafts.markSaved(TODAY, drafts.values());
+    expect(drafts.prefilled).toBe(false);
+  });
 });
 
-describe('check-in form', () => {
+const checkInWidget = (onSaved: (report: SleepReport) => void = () => {}) =>
+  createCheckInWidget({
+    onSaved: async ({ report }) => onSaved(report),
+    onDismiss: () => {},
+  });
+
+describe('check-in widget', () => {
   test('prefills a logged night and sends its notes on every save, including after saving', async () => {
     let reports = [night(TODAY)];
     const sent = serve(({ body }) => ({
@@ -234,24 +270,22 @@ describe('check-in form', () => {
       editedEarlierNight: false,
       unchanged: false,
     }));
-    const view = createCheckInView({
-      async onSaved({ report }) {
-        reports = [report];
-        view.render(model({ reports }));
-      },
+    const widget = checkInWidget((report) => {
+      reports = [report];
+      widget.render(model({ reports }));
     });
-    view.render(model({ reports }));
-    const [aiUsage, interruption, helpful] = findAll(view.element, 'textarea');
+    widget.render(model({ reports }));
+    const [aiUsage, interruption, helpful] = findAll(widget.element, 'textarea');
     expect([aiUsage.value, interruption.value, helpful.value]).toEqual([
       'one more prompt',
       'agent pinged at 2',
       'rain sounds',
     ]);
 
-    const hours = findAll(view.element, 'input').find(
+    const hours = findAll(widget.element, 'input').find(
       (input) => input.getAttribute('max') === '24',
     );
-    const form = findAll(view.element, 'form')[0];
+    const form = findAll(widget.element, 'form')[0];
     for (const value of ['7', '8']) {
       type(hours as FakeElement, value);
       form.dispatch('submit');
@@ -263,38 +297,27 @@ describe('check-in form', () => {
       [480, 'agent pinged at 2'],
     ]);
     expect(interruption.value).toBe('agent pinged at 2');
-    expect(findButton(view.element, 'Update this night').disabled).toBe(false);
+    expect(findButton(widget.element, 'Update this night').disabled).toBe(false);
   });
 
   test('keeps saved notes folded and counted, and opens them to add one', () => {
-    const view = createCheckInView({ onSaved: async () => {} });
-    const saved = night(TODAY, { interruptionNote: '' });
-    view.render(model({ reports: [saved] }));
-    const [notes] = findByClass(view.element, 'notes');
+    const widget = checkInWidget();
+    widget.render(model({ reports: [night(TODAY, { interruptionNote: '' })] }));
+    const [notes] = findByClass(widget.element, 'notes');
     expect(notes.open).toBe(false);
     expect(findAll(notes, 'summary')[0].textContent).toBe('Add notes (2 saved)');
 
-    view.edit(saved);
+    widget.open({ localDate: TODAY });
     expect(notes.open).toBe(false);
-    view.edit(saved, { openNotes: true });
+    widget.open({ localDate: TODAY, openNotes: true });
     expect(notes.open).toBe(true);
-  });
-
-  test('folds away behind a summary at night', () => {
-    const view = createCheckInView({ onSaved: async () => {} });
-    const fold = findByClass(view.element, 'check-in-fold')[0];
-    view.render(model({ nightMode: true }));
-    expect(fold.open).toBe(false);
-    expect(findAll(fold, 'summary')[0].hidden).toBe(false);
-    view.render(model({ nightMode: false }));
-    expect(fold.open).toBe(true);
   });
 });
 
-describe('avatar hero', () => {
+describe('avatar card', () => {
   test('keeps the latest feedback and acknowledges a backfilled night separately', () => {
-    const hero = createAvatarHero({ editReport: () => {} });
-    hero.render(
+    const card = createAvatarCard({ idScope: 'test', addNote: () => {} });
+    card.render(
       model({
         reports: [night(TODAY)],
         nightFeedback: {
@@ -304,155 +327,100 @@ describe('avatar hero', () => {
         updatedEarlierDate: YESTERDAY,
       }),
     );
-    const notice = findByClass(hero.element, 'earlier-night-notice')[0].textContent;
+    const notice = findByClass(card.element, 'earlier-night-notice')[0].textContent;
     expect(notice).toBe(
       `Updated earlier night (${formatLocalDate(YESTERDAY)}) — current avatar reflects ${formatLocalDate(TODAY)}: 46.00`,
     );
-    expect(fake(hero.element).textContent).toContain('Latest night summary.');
-    expect(findByClass(hero.element, 'support-note')).toHaveLength(1);
+    expect(fake(card.element).textContent).toContain('Latest night summary.');
+    expect(findByClass(card.element, 'support-note')).toHaveLength(1);
   });
 });
 
-describe('top bar', () => {
+const sidebarActions = {
+  goTo: () => {},
+  openPrivacy: () => {},
+  close: () => {},
+  toggleSweater: () => {},
+  startDemoTour: () => {},
+  addNote: () => {},
+};
+
+describe('stable chrome', () => {
   test('says why a chosen sweater is not showing on a tough night', () => {
-    const topBar = createTopBar({
-      changePreferences: () => {},
-      openSettings: () => {},
-      openPrivacy: () => {},
-      startDemoTour: () => {},
-    });
+    const sidebar = createSidebar(sidebarActions);
     const preferences = { nightModeOverride: 'auto', festiveSweater: true } as const;
-    topBar.render(model({ preferences, distressed: true }));
-    const toggle = findButton(topBar.element, 'Sweater paused');
+    sidebar.render(model({ preferences, distressed: true }));
+    const toggle = findButton(sidebar.element, 'Sweater paused');
     expect(toggle.title).toContain('pauses on tough nights');
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
-    topBar.render(model({ preferences }));
+    sidebar.render(model({ preferences }));
     expect(toggle.textContent).toBe('Festive sweater');
-    topBar.render(model({ preferences, nightMode: true }));
+    sidebar.render(model({ preferences, nightMode: true }));
     expect(toggle.hidden).toBe(true);
   });
 
-  test('on a phone, settings and privacy wait in a menu that closes once used', () => {
-    const opened: string[] = [];
+  test('counts waiting ideas and logged nights by day only', () => {
+    const sidebar = createSidebar(sidebarActions);
+    const ideas = [{ status: 'inbox' }, { status: 'done' }] as DashboardState['ideas'];
+    const counts = () => findByClass(sidebar.element, 'nav-meta').map((meta) => meta.textContent);
+    sidebar.render(model({ reports: [night(TODAY)], dashboard: { ideas } }));
+    expect(counts().slice(1, 3)).toEqual(['1', '1']);
+    sidebar.render(model({ reports: [night(TODAY)], dashboard: { ideas }, nightMode: true }));
+    expect(counts().slice(1, 3)).toEqual(['', '']);
+  });
+
+  test('the phone pill shows a score by day and only the stage at night', () => {
     const topBar = createTopBar({
+      toggleSidebar: () => {},
+      openAvatarSheet: () => {},
       changePreferences: () => {},
-      openSettings: () => opened.push('settings'),
-      openPrivacy: () => opened.push('privacy'),
-      startDemoTour: () => {},
+      openDemoTour: () => {},
     });
-    const [menu] = findByClass(topBar.element, 'more-menu');
-    const [summary] = findAll(menu, 'summary');
+    const [score] = findByClass(topBar.element, 'pill-score');
     topBar.render(model());
-    expect([menu.open, summary.hidden]).toEqual([true, true]);
-
-    topBar.render(model({ compactLayout: true }));
-    expect([menu.open, summary.hidden]).toEqual([false, false]);
-    menu.open = true;
-    findButton(menu, 'Settings').click();
-    expect(menu.open).toBe(false);
-    expect(opened).toEqual(['settings']);
+    expect([score.hidden, score.textContent]).toEqual([false, '46.00']);
+    topBar.render(model({ nightMode: true }));
+    expect([score.hidden, score.textContent]).toEqual([true, '']);
+    expect(findByClass(topBar.element, 'pill-stage')[0].textContent).toBe('Human');
   });
 });
 
-describe('first visit', () => {
-  const newcomer = {
-    id: 'local',
-    onboarded: false,
-    displayName: '',
-    timezone: 'UTC',
-    goalMinutes: 480,
-    bedtimeStart: '23:00',
-    bedtimeEnd: '07:00',
-    routineNotes: '',
-    playfulMode: true,
-    commonTriggers: [],
-  };
-
-  test('welcomes with both centaurs, the tour, and a way into the settings form', () => {
-    let tours = 0;
-    const view = createSettingsView({
-      currentPreferences: () => ({ nightModeOverride: 'auto', festiveSweater: false }),
-      onSaved: async () => {},
-      startDemoTour: () => (tours += 1),
+describe('sleep history', () => {
+  test('shows five nights and folds the older ones', () => {
+    const history = createHistorySpace({
+      logNight: () => {},
+      editNight: () => {},
+      onDeleted: async () => {},
     });
-    view.render(model({ dashboard: { profile: newcomer as never } }));
-    const [welcome] = findByClass(view.element, 'welcome-card');
-    const [settings] = findByClass(view.element, 'settings-card');
-    expect([welcome.hidden, settings.hidden]).toEqual([false, true]);
-    expect(welcome.textContent).toContain(
-      'Sleep well and become a centaur. Let AI run your nights and become a reverse centaur.',
+    const reports = ['27', '26', '25', '24', '23', '22', '21'].map((day) =>
+      night(`2026-12-${day}`, { goalMinutesSnapshot: 480, stageAfter: 'human' }),
     );
-    expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(2);
-
-    findButton(welcome, 'Watch the 90-second tour').click();
-    expect(tours).toBe(1);
-    findButton(welcome, 'Set up my stable').click();
-    expect([welcome.hidden, settings.hidden]).toEqual([true, false]);
-    // Removed, not hidden: their SVG ids would clash with the avatar's.
-    expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(0);
-  });
-
-  test('shows neither welcome nor form once onboarded', () => {
-    const view = createSettingsView({
-      currentPreferences: () => ({ nightModeOverride: 'auto', festiveSweater: false }),
-      onSaved: async () => {},
-      startDemoTour: () => {},
-    });
-    view.render(model({ dashboard: { profile: { ...newcomer, onboarded: true } as never } }));
-    expect(findByClass(view.element, 'welcome-card')[0].hidden).toBe(true);
-    expect(findByClass(view.element, 'settings-card')[0].hidden).toBe(true);
+    history.render(model({ reports }));
+    const [latest, older] = findAll(history.element, 'ol');
+    expect([latest.children.length, older.children.length]).toEqual([5, 2]);
+    expect(fake(history.element).textContent).toContain('Older nights (2)');
+    expect(latest.textContent).toContain('50.00 → 30.00 (−20.00)');
   });
 });
 
-describe('bedtime front door', () => {
-  test('offers Operation Lullaby only at night, and never during an emergency', () => {
-    const chosen: string[] = [];
-    const card = createLullabyCard({
-      openLullaby: () => chosen.push('lullaby'),
-      readSomething: () => chosen.push('reading'),
-    });
-    card.render(model());
-    expect(fake(card.element).hidden).toBe(true);
-    card.render(model({ nightMode: true }));
-    expect(fake(card.element).hidden).toBe(false);
-    findButton(card.element, 'Tuck me in').click();
-    findButton(card.element, 'Read me something').click();
-    expect(chosen).toEqual(['lullaby', 'reading']);
-
-    const crisis = turn('9', { distressLevel: 'acute_crisis' });
-    card.render(model({ nightMode: true, dashboard: { coachHistory: [crisis] } }));
-    expect(fake(card.element).hidden).toBe(true);
-  });
-
-  test('folds research and reading until they are asked for', () => {
-    const companion = createCompanion({ openLullaby: () => {} });
-    companion.render(model({ nightMode: true }));
-    const [fold] = findByClass(companion.element, 'companion-fold');
+describe('field notes', () => {
+  test('fold their sources at night and show them by day', () => {
+    const card = createResearchCard({
+      querySanitized: 'racing thoughts',
+      evidenceSummary: 'Quiet helps.',
+      uncertaintyNote: 'Evidence is limited.',
+      citations: [{ title: 'Quiet time', url: 'https://www.cdc.gov/sleep/', domain: 'cdc.gov' }],
+      professionalHelpNote: null,
+      fallbackNotice: null,
+      cameo: null,
+      sourceMode: 'fallback_offline',
+      cached: false,
+    } as ExaResearchResult);
+    const [fold] = findByClass(card.element, 'sources');
+    card.render(true);
     expect(fold.open).toBe(false);
-    companion.openReading();
+    card.render(false);
     expect(fold.open).toBe(true);
-  });
-
-  test('keeps a half-typed idea in sight as night falls', () => {
-    const inbox = createIdeaInbox({ onCaptured: () => {}, onChanged: async () => {} });
-    const [manual] = findByClass(inbox.element, 'manual-capture');
-    inbox.render(model({ nightMode: true }));
-    expect(manual.open).toBe(false);
-
-    const typed = createIdeaInbox({ onCaptured: () => {}, onChanged: async () => {} });
-    typed.render(model());
-    type(findAll(typed.element, 'input')[0], 'Lantern app');
-    typed.render(model({ nightMode: true }));
-    expect(findByClass(typed.element, 'manual-capture')[0].open).toBe(true);
-  });
-
-  test('lists the latest three nights and folds the earlier ones', () => {
-    const history = createSleepHistory({ editReport: () => {}, onDeleted: async () => {} });
-    const recentReports = ['27', '26', '25', '24', '23'].map((day) => night(`2026-12-${day}`));
-    history.render(model({ dashboard: { recentReports } }));
-    const [latest, earlier] = findAll(history.element, 'ol');
-    expect([latest.children.length, earlier.children.length]).toEqual([3, 2]);
-    expect(fake(history.element).textContent).toContain('Earlier nights (2)');
   });
 });
 
@@ -467,9 +435,8 @@ describe('idempotent idea capture', () => {
     expect(ids.idFor('b')).not.toBe(second);
   });
 
-  function inbox() {
-    const view = createIdeaInbox({ onCaptured: () => {}, onChanged: async () => {} });
-    const form = findAll(view.element, 'form')[0];
+  function ideaForm() {
+    const { element: form } = createIdeaForm({ onParked: async () => {} });
     const [title, nextStep] = findAll(form, 'input');
     const [essence] = findAll(form, 'textarea');
     return {
@@ -496,7 +463,7 @@ describe('idempotent idea capture', () => {
   test('a failed save is retried with the same id, and the next note gets a new one', async () => {
     let online = false;
     const sent = serve(({ body }) => (online ? saved(body) : new Error('offline')));
-    const { park } = inbox();
+    const { park } = ideaForm();
     await park('Sleep game');
     online = true;
     await park('Sleep game');
@@ -509,7 +476,7 @@ describe('idempotent idea capture', () => {
 
   test('emptying the form starts a new note', async () => {
     const sent = serve(() => new Error('offline'));
-    const { park, clear } = inbox();
+    const { park, clear } = ideaForm();
     await park('Sleep game');
     clear();
     await park('Moss atlas');
@@ -522,7 +489,7 @@ describe('idempotent idea capture', () => {
         ? { idea: body }
         : saved({ title: 'Sleep game', essence: 'gist', morningNextStep: 'sketch it' }),
     );
-    await inbox().park('Sleep game, but with horses');
+    await ideaForm().park('Sleep game, but with horses');
     expect(sent[1]).toMatchObject({
       method: 'PATCH',
       path: '/api/ideas/idea-1',
@@ -576,77 +543,154 @@ function turn(id: string, change: Partial<CoachTurn> = {}): CoachTurn {
   };
 }
 
-describe('coach card', () => {
-  const coachWith = (history: CoachTurn[], change: ModelChange = {}) => {
-    let opened = 0;
-    const view = createCoachView({ onReply: async () => {}, openLullaby: () => (opened += 1) });
-    view.render(model({ ...change, dashboard: { coachHistory: history, ...change.dashboard } }));
-    return { view, opened: () => opened };
-  };
+const stream = (openLullaby: () => void = () => {}) =>
+  createChatStream({
+    openLullaby,
+    openInbox: () => {},
+    openGoalSetup: () => {},
+    startDemoTour: () => {},
+  });
 
-  test('shows three turns, with one referral, saved badge and lullaby consent', () => {
-    const { view, opened } = coachWith(
-      [
-        turn('1'),
-        turn('2', { recommendProfessionalSupport: true }),
-        turn('3', { role: 'user' }),
-        turn('4', {
-          capturedIdeaId: 'idea-1',
-          recommendProfessionalSupport: true,
-          offerLullaby: true,
-        }),
-      ],
-      { nightMode: true },
-    );
-    expect(findByClass(view.element, 'coach-turn')).toHaveLength(3);
+const composer = () =>
+  createComposer({
+    onReply: async () => {},
+    openWidget: () => {},
+    openLullaby: () => {},
+  });
+
+/** The alert slot and the turns, as they sit on the page. */
+const conversation = (view: ReturnType<typeof stream>) => {
+  const root = new FakeElement('section');
+  root.append(fake(view.safetySlot), fake(view.element));
+  return root;
+};
+
+const history = (coachHistory: CoachTurn[], change: ModelChange = {}) =>
+  model({ ...change, dashboard: { coachHistory, ...change.dashboard } });
+
+const PARKED = { id: 'idea-1', title: 'Sleep game', essence: 'gist', morningNextStep: 'sketch' };
+
+describe('conversation', () => {
+  test('keeps twelve turns by day, six at night and two in a crisis', () => {
+    const view = stream();
+    const turns = Array.from({ length: 14 }, (_, index) => turn(String(index)));
+    const shown = () => findByClass(view.element, 'chat-turn').length;
+    view.render(history(turns));
+    expect(shown()).toBe(12);
+    view.render(history(turns, { nightMode: true }));
+    expect(shown()).toBe(6);
+    view.render(history(turns, { acuteCrisis: true, distressed: true }));
+    expect(shown()).toBe(2);
+  });
+
+  test('attaches the slip to its turn, and offers one referral and lullaby for the latest reply', () => {
+    let opened = 0;
+    const view = stream(() => (opened += 1));
+    const turns = [
+      turn('1', { recommendProfessionalSupport: true, offerLullaby: true }),
+      turn('2', { role: 'user' }),
+      turn('3', {
+        capturedIdeaId: PARKED.id,
+        recommendProfessionalSupport: true,
+        offerLullaby: true,
+      }),
+    ];
+    view.render(history(turns, { nightMode: true, dashboard: { ideas: [PARKED as never] } }));
+    const items = findByClass(view.element, 'chat-turn');
+    expect(findByClass(items[2], 'deposit-slip')).toHaveLength(1);
+    expect(findByClass(view.element, 'stamp')[0].textContent).toBe('Not tonight');
+    expect(findByClass(view.element, 'slip-closure')[0].hidden).toBe(false);
     expect(findByClass(view.element, 'support-note')).toHaveLength(1);
-    expect(findByClass(view.element, 'badge-saved')[0].textContent).toContain(
-      'Saved to Morning Inbox',
-    );
-    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('OpenAI · gpt-6.1-terra');
+    expect(findByClass(view.element, 'lullaby-offer')).toHaveLength(1);
     findButton(view.element, 'Authorize Operation Lullaby').click();
-    expect(opened()).toBe(1);
+    expect(opened).toBe(1);
   });
 
   test('a bedtime cameo appears when playful and calm, and never on a hard night', () => {
-    const history = [turn('1', { cameo: CAMEO, sourceMode: 'direct_api' })];
-    const cameos = (change: ModelChange) =>
-      findByClass(coachWith(history, change).view.element, 'mare-cameo').length;
+    const turns = [turn('1', { cameo: CAMEO, sourceMode: 'direct_api' })];
+    const cameos = (change: ModelChange) => {
+      const view = stream();
+      view.render(history(turns, change));
+      return findByClass(view.element, 'mare-cameo').length;
+    };
     expect(cameos({ nightMode: true })).toBe(1);
     expect(cameos({ distressed: true })).toBe(0);
     expect(cameos({ quietClosure: true })).toBe(0);
     expect(cameos({ dashboard: { profile: { playfulMode: false } as never } })).toBe(0);
-    const { view } = coachWith(history);
-    view.render(model({ quietClosure: true, dashboard: { coachHistory: history } }));
+
+    const view = stream();
+    view.render(history(turns));
+    findButton(view.element, 'Back to your pasture').click();
     expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
   });
 
-  test('a scenario chip sends once per tap and a retry keeps its request id', async () => {
-    let online = false;
-    const sent = serve(() =>
-      online ? reply({ suggestedAction: 'operation_lullaby' }) : new Error('offline'),
-    );
-    const { view } = coachWith([], { nightMode: true });
-    const chip = findButton(view.element, COACH_SCENARIOS.night[1]);
-    chip.click();
-    chip.click();
-    await settled();
-    online = true;
-    chip.click();
-    await settled();
-    expect(sent).toHaveLength(2);
-    expect(sent[0].body).toMatchObject({
-      message: COACH_SCENARIOS.night[1],
-      mode: 'wind_down',
-      nightMode: true,
+  test('immediate danger pins guidance above a short exchange, with nothing casual', () => {
+    const message = turn('8', { role: 'user', distressLevel: 'acute_crisis' });
+    const crisis = turn('9', {
+      sourceMode: 'deterministic_safety',
+      providerModel: null,
+      distressLevel: 'acute_crisis',
+      cameo: CAMEO,
+      offerLullaby: true,
+      recommendProfessionalSupport: true,
+      capturedIdeaId: PARKED.id,
     });
-    expect(sent[1].body.clientRequestId).toBe(sent[0].body.clientRequestId);
-    view.render(model({ nightMode: true, dashboard: { coachHistory: [turn('9')] } }));
-    expect(findButton(view.element, 'Authorize Operation Lullaby')).toBeDefined();
+    const turns = [turn('7'), message, crisis];
+    const view = stream();
+    view.addReply(reply({ turn: crisis, safetyNotice: 'Call your local emergency number now.' }));
+    view.render(
+      history(turns, {
+        acuteCrisis: true,
+        distressed: true,
+        nightMode: true,
+        dashboard: { ideas: [PARKED as never] },
+      }),
+    );
+    const page = conversation(view);
+    const elements = page.descendants();
+    const [alert] = findByClass(page, 'safety-notice');
+    const [list] = findByClass(page, 'chat-turns');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toBe('Urgent supportCall your local emergency number now.');
+    expect(elements.indexOf(alert)).toBeLessThan(elements.indexOf(list));
+    expect(list.descendants()).not.toContain(alert);
+    expect(findByClass(list, 'eyebrow').map((eyebrow) => eyebrow.textContent)).toEqual([
+      'You',
+      'Urgent support',
+    ]);
+    for (const casual of ['mare-cameo', 'support-note', 'lullaby-offer', 'deposit-slip']) {
+      expect(findByClass(view.element, casual)).toHaveLength(0);
+    }
+
+    view.render(history([...turns, turn('10')]));
+    expect(findByClass(conversation(view), 'safety-notice')).toHaveLength(0);
   });
 
-  const badge = (history: CoachTurn[], dashboard: Partial<DashboardState> = {}) =>
-    findByClass(coachWith(history, { dashboard }).view.element, 'coach-source')[0].textContent;
+  test('a card added by this visit stays where it was said, and is replaced by key', () => {
+    const view = stream();
+    const card = (text: string) => {
+      const element = new FakeElement('article');
+      element.textContent = text;
+      return element as unknown as HTMLElement;
+    };
+    view.render(history([turn('1')]));
+    view.attach('goal', { element: card('first receipt') });
+    view.attach('goal', { element: card('second receipt') });
+    view.render(history([turn('1'), turn('2')]));
+    expect(findAll(view.element, 'li').map((item) => item.textContent)).toEqual([
+      'Stablekeeperreply 1',
+      'second receipt',
+      'Stablekeeperreply 2',
+    ]);
+  });
+});
+
+describe('composer', () => {
+  const badge = (turns: CoachTurn[], dashboard: Partial<DashboardState> = {}) => {
+    const view = composer();
+    view.render(history(turns, { dashboard }));
+    return findByClass(view.element, 'coach-source')[0].textContent;
+  };
 
   const openAiReady = {
     connectors: {
@@ -671,81 +715,49 @@ describe('coach card', () => {
     );
   });
 
-  test('a failed reply shows the server error, adds no turn and keeps the controls usable', async () => {
-    serve(() => failure(502, 'coach_provider_error', 'OpenAI could not complete that reply.'));
-    const { view } = coachWith([turn('1')]);
+  function dock(change: ModelChange = {}) {
+    const view = composer();
+    view.render(model(change));
     const [input] = findAll(view.element, 'input');
-    type(input, 'Still awake');
-    findAll(view.element, 'form')[0].dispatch('submit');
-    await settled();
-    const status = findByClass(view.element, 'status-line')[0];
-    expect(status.textContent).toBe('OpenAI could not complete that reply.');
-    expect(status.dataset.tone).toBe('error');
-    expect(findByClass(view.element, 'coach-turn')).toHaveLength(1);
+    const form = findAll(view.element, 'form')[0];
+    return {
+      view,
+      input,
+      status: () => findByClass(view.element, 'status-line')[0],
+      hint: () => findByClass(view.element, 'offline-hint')[0],
+      async send(message: string) {
+        type(input, message);
+        form.dispatch('submit');
+        await settled();
+      },
+    };
+  }
+
+  test('a retry keeps its request id, and a night message is sent as wind-down', async () => {
+    let online = false;
+    const sent = serve(() => (online ? reply() : new Error('offline')));
+    const { send, input } = dock({ nightMode: true });
+    await send('Still awake');
+    online = true;
+    await send('Still awake');
+    expect(sent).toHaveLength(2);
+    expect(sent[0].body).toMatchObject({
+      message: 'Still awake',
+      mode: 'wind_down',
+      nightMode: true,
+    });
+    expect(sent[1].body.clientRequestId).toBe(sent[0].body.clientRequestId);
+    expect(input.value).toBe('');
+  });
+
+  test('a failed reply shows the server error and keeps the words', async () => {
+    serve(() => failure(502, 'coach_provider_error', 'OpenAI could not complete that reply.'));
+    const { send, input, status, view } = dock();
+    await send('Still awake');
+    expect(status().textContent).toBe('OpenAI could not complete that reply.');
+    expect(status().dataset.tone).toBe('error');
     expect(input.value).toBe('Still awake');
     expect(findButton(view.element, 'Send').disabled).toBe(false);
-  });
-
-  test('immediate danger shows safety guidance, with no Mare, lullaby or sleep referral', () => {
-    const crisis = turn('9', {
-      sourceMode: 'deterministic_safety',
-      providerModel: null,
-      distressLevel: 'acute_crisis',
-      cameo: CAMEO,
-      offerLullaby: true,
-      recommendProfessionalSupport: true,
-    });
-    const { view } = coachWith([]);
-    view.showReply(
-      reply({
-        turn: crisis,
-        suggestedAction: 'urgent_support',
-        safetyNotice: 'Call your local emergency number now.',
-        providerError: 'OpenAI is unavailable.',
-      }),
-    );
-    view.render(model({ dashboard: { coachHistory: [crisis] } }));
-    const [alert] = findByClass(view.element, 'safety-notice');
-    expect(alert.getAttribute('role')).toBe('alert');
-    // Operator detail stays out of the emergency alert; the status says what failed in plain words.
-    expect(alert.textContent).toBe('Call your local emergency number now.');
-    expect(findByClass(view.element, 'status-line')[0].textContent).toBe(
-      'The AI coach could not answer just now, so this is built-in safety guidance.',
-    );
-    expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
-    expect(findByClass(view.element, 'support-note')).toHaveLength(0);
-    expect(() => findButton(view.element, 'Authorize Operation Lullaby')).toThrow();
-
-    const companion = createCompanion({ openLullaby: () => {} });
-    companion.render(model({ dashboard: { coachHistory: [crisis] } }));
-    expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(true);
-    companion.render(model({ dashboard: { coachHistory: [crisis, turn('10')] } }));
-    expect(findButton(companion.element, 'Operation Lullaby').hidden).toBe(false);
-  });
-
-  test('in immediate danger the alert stands above a short exchange without casual prompts', () => {
-    const message = turn('8', { role: 'user', distressLevel: 'acute_crisis' });
-    const crisis = turn('9', { distressLevel: 'acute_crisis', sourceMode: 'deterministic_safety' });
-    const history = [turn('7'), message, crisis];
-    const { view } = coachWith([]);
-    view.showReply(reply({ turn: crisis, safetyNotice: 'Call now.' }));
-    view.render(model({ dashboard: { coachHistory: history } }));
-
-    const elements = fake(view.element).descendants();
-    const [alert] = findByClass(view.element, 'safety-notice');
-    const [turns] = findByClass(view.element, 'coach-turns');
-    expect(elements.indexOf(alert)).toBeLessThan(elements.indexOf(turns));
-    expect(turns.descendants()).not.toContain(alert);
-    expect(findByClass(turns, 'eyebrow').map((eyebrow) => eyebrow.textContent)).toEqual([
-      'You',
-      'Urgent support',
-    ]);
-    const [chips] = findByClass(view.element, 'chip-group');
-    expect(chips.hidden).toBe(true);
-
-    view.render(model({ dashboard: { coachHistory: [...history, turn('10')] } }));
-    expect(chips.hidden).toBe(false);
-    expect(findByClass(view.element, 'safety-notice')).toHaveLength(0);
   });
 
   test('says what still works only when the coach itself is unavailable', async () => {
@@ -754,33 +766,43 @@ describe('coach card', () => {
       failure(503, 'openai_unavailable', 'OpenAI is not configured.'),
     ];
     serve(() => answers.shift());
-    const { view } = coachWith([]);
-    const hint = () =>
-      findByClass(view.element, 'hint').find((line) =>
-        line.textContent.startsWith('Check-ins and your Morning Inbox'),
-      );
-    findButton(view.element, 'Review my Morning Inbox').click();
-    await settled();
-    expect(hint()?.hidden).toBe(true);
-    findButton(view.element, 'Review my Morning Inbox').click();
-    await settled();
-    expect(hint()?.hidden).toBe(false);
+    const { send, hint, view } = dock();
+    await send('a long story');
+    expect(hint().hidden).toBe(true);
+    await send('a long story');
+    expect(hint().hidden).toBe(false);
+    expect(hint().textContent).toBe('Check-ins, Morning Inbox, and Lullaby still work offline');
+    expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('OpenAI Unavailable');
   });
 
-  test('offers daytime scenarios by day and wind-down scenarios at night', async () => {
-    const sent = serve(() => reply());
-    const { view } = coachWith([]);
-    const chips = () => findByClass(view.element, 'chip-button').map((chip) => chip.textContent);
-    const placeholder = () => findAll(view.element, 'input')[0].getAttribute('placeholder');
-    expect(chips()).toEqual(COACH_SCENARIOS.day);
-    expect(placeholder()).toBe('Ask about sleep, habits, or your Morning Inbox');
-    findButton(view.element, 'Review my Morning Inbox').click();
-    await settled();
-    expect(sent[0].body).toMatchObject({ mode: 'auto', nightMode: false });
+  test('says in plain words that urgent guidance is standing in for the coach', async () => {
+    serve(() => reply({ safetyNotice: 'Call now.', providerError: 'OpenAI is unavailable.' }));
+    const { send, status } = dock();
+    await send('help');
+    expect(status().textContent).toBe(
+      'The AI coach could not answer just now, so this is built-in safety guidance.',
+    );
+  });
 
+  test('offers day or night shortcuts, and none in an emergency', () => {
+    const view = composer();
+    const [chips] = findByClass(view.element, 'composer-chips');
+    const labels = () => chips.children.map((chip) => chip.textContent);
+    const placeholder = () => findAll(view.element, 'input')[0].getAttribute('placeholder');
+    view.render(model());
+    expect(labels()).toEqual(['Log last night', 'Park an idea', 'Sleep research']);
+    expect(placeholder()).toBe('Ask the stablekeeper, or tell me how you slept…');
+    const menuLullaby = () =>
+      findByClass(view.element, 'tools-menu-panel')[0].children.find(
+        (item) => item.textContent === 'Operation Lullaby',
+      );
+    expect(menuLullaby()?.hidden).toBe(true);
     view.render(model({ nightMode: true }));
-    expect(chips()).toEqual(COACH_SCENARIOS.night);
-    expect(placeholder()).toBe('What is keeping you up?');
+    expect(labels()).toEqual(['Park an idea', 'Bedtime reading', 'Operation Lullaby']);
+    expect(placeholder()).toBe('A few words, then bed…');
+    expect(menuLullaby()?.hidden).toBe(false);
+    view.render(model({ nightMode: true, acuteCrisis: true }));
+    expect([chips.hidden, findByClass(view.element, 'tools-menu')[0].hidden]).toEqual([true, true]);
   });
 });
 
@@ -1026,8 +1048,7 @@ describe('demo showcase bar', () => {
     bar.render(current);
     expect(fake(bar.element).hidden).toBe(true);
 
-    bar.goToStep(2);
-    await settled();
+    await bar.goToStep(2);
     const text = () => fake(bar.element).textContent;
     expect(fake(bar.element).hidden).toBe(false);
     expect(text()).toContain('Simulated Demo Data');
@@ -1148,11 +1169,11 @@ describe('profile-bound writes', () => {
 
   test('a refused write leaves the explaining to the page-wide banner', async () => {
     serve(() => failure(409, 'profile_changed', 'Your active profile changed.'));
-    const view = createCheckInView({ onSaved: async () => {} });
-    view.render(model({ reports: [night(TODAY)] }));
-    findAll(view.element, 'form')[0].dispatch('submit');
+    const widget = checkInWidget();
+    widget.render(model({ reports: [night(TODAY)] }));
+    findAll(widget.element, 'form')[0].dispatch('submit');
     await settled();
-    expect(findByClass(view.element, 'status-line')[0].textContent).toBe('');
+    expect(findByClass(widget.element, 'status-line')[0].textContent).toBe('');
   });
 
   test('no warning for a refused write once the page has already moved on', async () => {
@@ -1294,23 +1315,23 @@ describe('M3 steward regression guards', () => {
       cameo: null,
       createdAt: '2026-12-20T01:00:00Z',
     };
-    const coach = createCoachView({ onReply: async () => {}, openLullaby: () => {} });
-    coach.render(model({ nightMode: true, dashboard: { coachHistory: [legacyTurn] } }));
-    const badge = findByClass(coach.element, 'coach-source')[0];
-    expect(badge?.textContent).toBe('Earlier reply (provider unrecorded)');
-    expect(findAll(coach.element, 'button').map((b) => b.textContent)).toContain(
-      'Authorize Operation Lullaby',
+    const chat = stream();
+    const dock = composer();
+    const render = (change: ModelChange) => {
+      const current = history([legacyTurn], change);
+      chat.render(current);
+      dock.render(current);
+    };
+    const offers = () => findAll(chat.element, 'button').map((b) => b.textContent);
+    render({ nightMode: true });
+    expect(findByClass(dock.element, 'coach-source')[0].textContent).toBe(
+      'Earlier reply (provider unrecorded)',
     );
+    expect(offers()).toContain('Authorize Operation Lullaby');
 
     // Switching to Day mode hides the stored night lullaby offer without needing a new message.
-    coach.render(model({ nightMode: false, dashboard: { coachHistory: [legacyTurn] } }));
-    expect(findAll(coach.element, 'button').map((b) => b.textContent)).not.toContain(
-      'Authorize Operation Lullaby',
-    );
-
-    // Empty coach list uses daytime copy in day mode.
-    coach.render(model({ nightMode: false, dashboard: { coachHistory: [] } }));
-    expect(fake(coach.element).textContent).toContain('Morning Inbox');
+    render({ nightMode: false });
+    expect(offers()).not.toContain('Authorize Operation Lullaby');
   });
 
   test('acute crisis hides demo lullaby offers and avatar commentary while preserving score and recovery', async () => {
@@ -1367,9 +1388,10 @@ describe('M3 steward regression guards', () => {
       openLullaby: () => {},
       showHighlight: () => {},
     });
-    bar.goToStep(8);
-    await settled();
-    bar.render(model({ dashboard: { ...step8Dashboard, coachHistory: [crisisTurn] } }));
+    await bar.goToStep(8);
+    bar.render(
+      model({ acuteCrisis: true, dashboard: { ...step8Dashboard, coachHistory: [crisisTurn] } }),
+    );
     expect(findAll(bar.element, 'button').map((b) => b.textContent)).not.toContain(
       'Authorize Operation Lullaby',
     );
@@ -1383,27 +1405,28 @@ describe('M3 steward regression guards', () => {
       recommendProfessionalSupport: false,
       stageChanged: true,
     };
-    const hero = createAvatarHero({ editReport: () => {} });
-    hero.render(
+    const card = createAvatarCard({ idScope: 'test', addNote: () => {} });
+    card.render(
       model({
         distressed: true,
+        acuteCrisis: true,
         nightFeedback: { feedback, localDate: '2026-12-26' },
         dashboard: { coachHistory: [crisisTurn] },
       }),
     );
-    expect(fake(hero.element).textContent).toContain('4h 0m vs 8h 0m goal');
-    expect(fake(hero.element).textContent).not.toContain('Full horse head achieved');
-    expect(fake(hero.element).textContent).not.toContain('Save one next step');
+    expect(fake(card.element).textContent).toContain('4h 0m vs 8h 0m goal');
+    expect(fake(card.element).textContent).not.toContain('Full horse head achieved');
+    expect(fake(card.element).textContent).not.toContain('Save one next step');
 
     // Recovery on the next ordinary turn restores normal commentary without changing score.
-    hero.render(
+    card.render(
       model({
         distressed: false,
         nightFeedback: { feedback, localDate: '2026-12-26' },
         dashboard: { coachHistory: [crisisTurn, ordinaryTurn] },
       }),
     );
-    expect(fake(hero.element).textContent).toContain('Full horse head achieved');
+    expect(fake(card.element).textContent).toContain('Full horse head achieved');
   });
 
   test('loadConsistentSnapshot discards mismatched history across demo switch and reset', async () => {

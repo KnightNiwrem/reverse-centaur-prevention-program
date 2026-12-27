@@ -22,8 +22,13 @@ interface DemoBarDependencies {
 }
 
 export interface DemoBar extends View {
-  goToStep(step: DemoStepNumber): void;
+  goToStep(step: DemoStepNumber): Promise<void>;
+  /** Moves focus to the tour's heading. */
+  focus(): void;
 }
+
+/** The beat whose point is in a saved space rather than in the conversation. */
+const INBOX_STEP: DemoStepNumber = 5;
 
 /** The labelled 8-step showcase. It only ever drives the server's separate demo profile. */
 export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
@@ -117,8 +122,8 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     }
   }
 
-  function goToStep(step: DemoStepNumber): void {
-    void run(async () => {
+  function goToStep(step: DemoStepNumber): Promise<void> {
+    return run(async () => {
       const response = await api.showDemoStep(step);
       latest = response;
       await dependencies.onStep(response);
@@ -157,9 +162,11 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
       (latest.coachResult || latest.researchResult || latest.bedtimeResult)
     ) {
       elements.push(
-        button('See it below', () => dependencies.showHighlight(), {
-          class: 'button button-quiet',
-        }),
+        button(
+          step === INBOX_STEP ? 'Open Morning Inbox' : 'See it below',
+          () => dependencies.showHighlight(),
+          { class: 'button button-quiet' },
+        ),
       );
     }
     return elements;
@@ -205,5 +212,8 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
       update();
     },
     goToStep,
+    focus() {
+      heading.focus({ preventScroll: true });
+    },
   };
 }

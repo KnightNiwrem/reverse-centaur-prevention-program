@@ -1,14 +1,20 @@
-import type { SleepCauseCategory, SleepCheckInResponse, SleepReport } from '../../domain/types.ts';
-import { api } from '../api.ts';
-import { createFold, el, field, runOnce, scrollToElement, statusLine } from '../dom.ts';
+import type {
+  SleepCauseCategory,
+  SleepCheckInPrefill,
+  SleepCheckInResponse,
+  SleepReport,
+} from '../../../domain/types.ts';
+import { api } from '../../api.ts';
+import { el, field, runOnce, statusLine } from '../../dom.ts';
 import {
   CAUSE_LABELS,
   formatDuration,
   formatLocalDate,
   parseDurationMinutes,
   QUALITY_LABELS,
-} from '../format.ts';
-import { reportFor, type View, type ViewModel } from '../view.ts';
+} from '../../format.ts';
+import { reportFor, type ViewModel } from '../../view.ts';
+import { createWidgetFrame, dismissButton, type InlineWidget } from './widget-frame.ts';
 
 /** The check-in form's controls, as the text each one holds. */
 export interface CheckInValues {
@@ -48,54 +54,120 @@ function storedValues(report: SleepReport | undefined): CheckInValues {
 
 const NOTE_FIELDS = ['aiUsageNote', 'interruptionNote', 'helpfulNote'] as const;
 
+/** The coach passes on one note; the cause says which question it answers. */
+function noteFieldFor(cause: SleepCauseCategory | undefined): (typeof NOTE_FIELDS)[number] {
+  if (cause === 'ai_rabbit_hole') {
+    return 'aiUsageNote';
+  }
+  return cause === 'rested' ? 'helpfulNote' : 'interruptionNote';
+}
+
+/** The form values for what the coach heard. A saved note is added to, never replaced. */
+function prefillValues(
+  prefill: SleepCheckInPrefill,
+  stored: CheckInValues,
+): Partial<CheckInValues> {
+  const values: Partial<CheckInValues> = {};
+  if (prefill.durationMinutes !== undefined) {
+    values.hours = String(Math.floor(prefill.durationMinutes / 60));
+    values.minutes = String(prefill.durationMinutes % 60);
+  }
+  if (prefill.quality !== undefined) {
+    values.quality = String(prefill.quality);
+  }
+  if (prefill.causeCategory !== undefined) {
+    values.causeCategory = prefill.causeCategory;
+  }
+  if (prefill.note !== undefined) {
+    const name = noteFieldFor(prefill.causeCategory);
+    values[name] = [stored[name], prefill.note].filter(Boolean).join('\n');
+  }
+  return values;
+}
+
 /**
- * What the check-in form should show: the stored report for the selected date, overlaid with the
- * fields the user has changed. Untouched fields always follow the stored report, so saving an edit
- * cannot blank a note, and unsaved edits stay with the date they were typed for.
+ * What the check-in form should show: the stored report for the selected date, overlaid with what
+ * the coach heard and then with the fields the user has changed. Untouched fields always follow the
+ * stored report, so saving an edit cannot blank a note, and unsaved edits stay with the date they
+ * were typed for.
  */
 export function createCheckInDrafts(findReport: (localDate: string) => SleepReport | undefined) {
   const editsByDate = new Map<string, Partial<CheckInValues>>();
+  const prefillByDate = new Map<string, Partial<CheckInValues>>();
   let selectedDate = '';
   let today = '';
+
+  const hasDraft = (localDate: string) =>
+    editsByDate.has(localDate) || prefillByDate.has(localDate);
+
+  function moveDraft(from: string, to: string): void {
+    for (const layer of [editsByDate, prefillByDate]) {
+      const values = layer.get(from);
+      if (values) {
+        layer.delete(from);
+        layer.set(to, values);
+      }
+    }
+  }
 
   return {
     get selectedDate(): string {
       return selectedDate;
     },
+    get prefilled(): boolean {
+      return prefillByDate.has(selectedDate);
+    },
     values(): CheckInValues {
-      return { ...storedValues(findReport(selectedDate)), ...editsByDate.get(selectedDate) };
+      return {
+        ...storedValues(findReport(selectedDate)),
+        ...prefillByDate.get(selectedDate),
+        ...editsByDate.get(selectedDate),
+      };
     },
     edit(name: keyof CheckInValues, value: string): void {
       editsByDate.set(selectedDate, { ...editsByDate.get(selectedDate), [name]: value });
     },
-    /** Switches dates. Returns the date whose unsaved edits were set aside, if any. */
+    /** Fills the selected night's untouched fields with what the coach heard. */
+    prefill(prefill: SleepCheckInPrefill): void {
+      const values = prefillValues(prefill, storedValues(findReport(selectedDate)));
+      if (Object.keys(values).length > 0) {
+        prefillByDate.set(selectedDate, values);
+      }
+    },
+    discardPrefill(): void {
+      prefillByDate.delete(selectedDate);
+    },
+    /** Shows one night, leaving every draft with the date it was made for. */
+    open(localDate: string): void {
+      selectedDate = localDate;
+    },
+    /** The user changes the date. Returns the date whose unsaved edits were set aside, if any. */
     select(localDate: string): string | null {
       if (localDate === selectedDate) {
         return null;
       }
       const previousDate = selectedDate;
-      const edits = editsByDate.get(previousDate);
       selectedDate = localDate;
-      if (!edits) {
+      if (!hasDraft(previousDate)) {
         return null;
       }
       // Moving a new entry to another unlogged date corrects its date, so the typing moves too.
-      if (!findReport(previousDate) && !findReport(localDate) && !editsByDate.has(localDate)) {
-        editsByDate.delete(previousDate);
-        editsByDate.set(localDate, edits);
+      if (!findReport(previousDate) && !findReport(localDate) && !hasDraft(localDate)) {
+        moveDraft(previousDate, localDate);
         return null;
       }
       return previousDate;
     },
     /** Follows "today" across midnight, but keeps a date with edits or one picked on purpose. */
     followToday(nextToday: string): void {
-      if (selectedDate === '' || (selectedDate === today && !editsByDate.has(selectedDate))) {
+      if (selectedDate === '' || (selectedDate === today && !hasDraft(selectedDate))) {
         selectedDate = nextToday;
       }
       today = nextToday;
     },
     /** Drops the edits that were saved; anything typed while the save was in flight stays. */
     markSaved(localDate: string, submitted: CheckInValues): void {
+      prefillByDate.delete(localDate);
       const unsaved = Object.entries(editsByDate.get(localDate) ?? {}).filter(
         ([name, value]) => value.trim() !== submitted[name as keyof CheckInValues].trim(),
       );
@@ -110,18 +182,25 @@ export function createCheckInDrafts(findReport: (localDate: string) => SleepRepo
 
 interface CheckInDependencies {
   onSaved(response: SleepCheckInResponse): Promise<void>;
+  onDismiss(): void;
 }
 
-export interface CheckInView extends View {
-  /** Loads a logged night into the form, unfolding the notes when one is about to be added. */
-  edit(report: SleepReport, options?: { openNotes?: boolean }): void;
+export interface CheckInOpening {
+  /** Today when omitted. */
+  localDate?: string;
+  prefill?: SleepCheckInPrefill;
+  openNotes?: boolean;
+}
+
+export interface CheckInWidget extends InlineWidget {
+  open(opening?: CheckInOpening): void;
 }
 
 function isCause(value: string): value is SleepCauseCategory {
   return Object.hasOwn(CAUSE_LABELS, value);
 }
 
-export function createCheckInView(dependencies: CheckInDependencies): CheckInView {
+export function createCheckInWidget(dependencies: CheckInDependencies): CheckInWidget {
   const wakeDate = el('input', { type: 'date', required: true });
   const hours = el('input', { type: 'number', min: 0, max: 24, inputmode: 'numeric' });
   const minutes = el('input', { type: 'number', min: 0, max: 59, inputmode: 'numeric' });
@@ -199,20 +278,25 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
       causeError,
     ),
     notes,
-    el('div', { class: 'actions' }, submit),
+    el(
+      'div',
+      { class: 'actions' },
+      submit,
+      dismissButton(() => {
+        drafts.discardPrefill();
+        dependencies.onDismiss();
+      }),
+    ),
     status.element,
   );
-  const title = el('h2', { tabindex: -1 }, 'Sleep check-in');
-  // At night the form folds away, so bedtime does not open on a wall of fields.
-  const fold = createFold('Log a morning check-in', 'check-in-fold', title, form);
-  const element = el('section', { class: 'card check-in-card' }, fold.element);
+  const frame = createWidgetFrame('check-in-widget', 'Sleep check-in', form);
 
   let model: ViewModel | null = null;
   const drafts = createCheckInDrafts((localDate) =>
     model ? reportFor(model, localDate) : undefined,
   );
-  /** The logged night the notes section was last folded for. */
-  let notesShownFor: string | null = null;
+  /** The logged night the notes section was last folded for; `undefined` to fold it afresh. */
+  let notesShownFor: string | null | undefined;
 
   function setValue(control: HTMLInputElement | HTMLTextAreaElement, value: string): void {
     // Rewriting an unchanged value would move the caret while the user types.
@@ -249,6 +333,7 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
       // Saved notes stay folded; unsaved typing must stay in sight.
       notes.open = NOTE_FIELDS.some((name) => values[name] !== stored[name]);
     }
+    frame.setPrefilled(drafts.prefilled);
   }
 
   function setChoiceError(target: HTMLElement, message: string | null): void {
@@ -332,36 +417,31 @@ export function createCheckInView(dependencies: CheckInDependencies): CheckInVie
     }
     void runOnce(submit, status, async () => {
       const response = await api.saveCheckIn(submission.input);
-      const { report, unchanged } = response;
       drafts.markSaved(submission.input.localDate, submission.values);
-      status.show(
-        unchanged
-          ? 'Already logged exactly like that. Nothing changed.'
-          : `Saved ${formatDuration(report.durationMinutes)} for ${formatLocalDate(report.localDate)}.`,
-      );
       await dependencies.onSaved(response);
     });
   });
 
   return {
-    element,
+    element: frame.element,
+    heading: frame.heading,
     render(next) {
       model = next;
       wakeDate.max = next.dashboard.todayLocalDate;
       drafts.followToday(next.dashboard.todayLocalDate);
-      fold.follow(next.nightMode);
       showDraft();
     },
-    edit(report, { openNotes = false } = {}) {
+    open({ localDate, prefill, openNotes = false } = {}) {
       status.clear();
-      drafts.select(report.localDate);
+      drafts.open(localDate ?? prefill?.localDate ?? model?.dashboard.todayLocalDate ?? '');
+      if (prefill) {
+        drafts.prefill(prefill);
+      }
+      notesShownFor = undefined;
       showDraft();
       if (openNotes) {
         notes.open = true;
       }
-      fold.open();
-      scrollToElement(element);
-      title.focus({ preventScroll: true });
     },
   };
 }

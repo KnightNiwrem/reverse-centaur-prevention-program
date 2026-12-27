@@ -7,8 +7,14 @@ type Listener = (event: FakeEvent) => void;
 
 export interface FakeEvent {
   target: FakeElement;
+  /** Set for keyboard events. */
+  key?: string;
   preventDefault(): void;
+  stopPropagation(): void;
 }
+
+/** Listeners registered on `document`, which every dispatched event reaches last. */
+const documentListeners = new Map<string, Set<Listener>>();
 
 export class FakeElement {
   readonly tagName: string;
@@ -82,8 +88,16 @@ export class FakeElement {
   set title(value: string) {
     this.setAttribute('title', value);
   }
+  get inert(): boolean {
+    return this.hasAttribute('inert');
+  }
+  set inert(on: boolean) {
+    this.flag('inert', on);
+  }
   get value(): string {
-    return this.ownValue ?? this.getAttribute('value') ?? '';
+    // Like a browser, an untouched select shows its first option.
+    const initial = this.tagName === 'SELECT' ? this.children[0]?.value : undefined;
+    return this.ownValue ?? this.getAttribute('value') ?? initial ?? '';
   }
   set value(value: string) {
     this.ownValue = value;
@@ -134,6 +148,25 @@ export class FakeElement {
   prepend(...nodes: Array<FakeElement | string>): void {
     this.childNodes.unshift(...this.adopt(nodes));
   }
+  insertBefore(node: FakeElement, reference: FakeElement | null): void {
+    node.remove();
+    const index = reference ? this.childNodes.indexOf(reference) : -1;
+    this.childNodes.splice(index < 0 ? this.childNodes.length : index, 0, node);
+    node.parent = this;
+  }
+  /** Whether `node` is this element or inside it. */
+  contains(node: unknown): boolean {
+    for (let at = node instanceof FakeElement ? node : null; at; at = at.parent) {
+      if (at === this) {
+        return true;
+      }
+    }
+    return false;
+  }
+  /** Whether the element is on the page, that is, under `document.body`. */
+  get isConnected(): boolean {
+    return fakeBody?.contains(this) ?? false;
+  }
   replaceChildren(...nodes: Array<FakeElement | string>): void {
     for (const child of this.children) {
       child.parent = null;
@@ -174,11 +207,24 @@ export class FakeElement {
   addEventListener(type: string, listener: Listener): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
-  /** Runs the listeners here and on each ancestor. */
-  dispatch(type: string): void {
-    const event: FakeEvent = { target: this, preventDefault() {} };
-    for (let node: FakeElement | null = this; node; node = node.parent) {
+  /** Runs the listeners here, on each ancestor and on `document`. */
+  dispatch(type: string, detail: { key?: string } = {}): void {
+    let stopped = false;
+    const event: FakeEvent = {
+      ...detail,
+      target: this,
+      preventDefault() {},
+      stopPropagation() {
+        stopped = true;
+      },
+    };
+    for (let node: FakeElement | null = this; node && !stopped; node = node.parent) {
       for (const listener of node.listeners.get(type) ?? []) {
+        listener(event);
+      }
+    }
+    if (!stopped) {
+      for (const listener of documentListeners.get(type) ?? []) {
         listener(event);
       }
     }
@@ -197,7 +243,12 @@ export class FakeElement {
     }
   }
 
-  focus(): void {}
+  focus(): void {
+    const document = (globalThis as Record<string, unknown>).document as {
+      activeElement: FakeElement | null;
+    };
+    document.activeElement = this;
+  }
   scrollIntoView(): void {}
   showModal(): void {
     this.open = true;
@@ -215,22 +266,67 @@ export class FakeElement {
   }
 }
 
+let fakeBody: FakeElement | null = null;
+let viewportWidth = 1440;
+const mediaListeners = new Map<string, Set<() => void>>();
+
+/** Supports `(min-width: Npx)`; every other query does not match. */
+function mediaQueryList(query: string) {
+  const minWidth = /^\(min-width: (\d+)px\)$/.exec(query)?.[1];
+  const listeners = mediaListeners.get(query) ?? new Set<() => void>();
+  mediaListeners.set(query, listeners);
+  return {
+    get matches() {
+      return minWidth !== undefined && viewportWidth >= Number(minWidth);
+    },
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  };
+}
+
+/** Resizes the window, telling whoever watches a media query. */
+export function setViewportWidth(width: number): void {
+  viewportWidth = width;
+  for (const listeners of mediaListeners.values()) {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+}
+
 /** Installs `document` and `window` stand-ins; returns a function that puts the old ones back. */
 export function installFakeDom(): () => void {
   const globals = globalThis as Record<string, unknown>;
   const previous = {
     document: globals.document,
     window: globals.window,
+    Node: globals.Node,
     HTMLButtonElement: globals.HTMLButtonElement,
   };
+  fakeBody = new FakeElement('body');
   globals.document = {
     createElement: (tag: string) => new FakeElement(tag),
     activeElement: null,
+    body: fakeBody,
+    documentElement: new FakeElement('html'),
+    visibilityState: 'visible',
+    addEventListener(type: string, listener: Listener) {
+      const listeners = documentListeners.get(type) ?? new Set<Listener>();
+      documentListeners.set(type, listeners.add(listener));
+    },
+    removeEventListener(type: string, listener: Listener) {
+      documentListeners.get(type)?.delete(listener);
+    },
   };
+  globals.Node = FakeElement;
   globals.HTMLButtonElement = FakeElement;
-  globals.window = { matchMedia: () => ({ matches: false }), confirm: () => true };
+  globals.window = { matchMedia: mediaQueryList, confirm: () => true };
   return () => {
     Object.assign(globals, previous);
+    fakeBody = null;
+    viewportWidth = 1440;
+    documentListeners.clear();
+    mediaListeners.clear();
     FakeElement.playResult = () => Promise.resolve();
   };
 }

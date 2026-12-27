@@ -61,6 +61,11 @@ export function formatScoreChange(changeHundredths: number): string {
   return `${sign}${formatScore(Math.abs(changeHundredths))}`;
 }
 
+/** One night's effect on the score, such as `50.00 → 57.50 (+7.50)`. */
+export function formatScoreDelta(beforeHundredths: number, afterHundredths: number): string {
+  return `${formatScore(beforeHundredths)} → ${formatScore(afterHundredths)} (${formatScoreChange(afterHundredths - beforeHundredths)})`;
+}
+
 /** Formats a `YYYY-MM-DD` calendar date without shifting it into the browser's timezone. */
 export function formatLocalDate(localDate: string): string {
   const date = new Date(`${localDate}T00:00:00Z`);

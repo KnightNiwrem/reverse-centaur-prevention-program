@@ -61,6 +61,24 @@ export function revealAndFocus(target: HTMLElement, block: ScrollLogicalPosition
   target.focus({ preventScroll: true });
 }
 
+/**
+ * Makes `wanted` the container's children. Elements already in place are not touched, so focus and
+ * typing survive, and a live region announces only what is new.
+ */
+export function reconcileChildren(container: Element, wanted: Element[]): void {
+  for (const child of [...container.children]) {
+    if (!wanted.includes(child)) {
+      child.remove();
+    }
+  }
+  wanted.forEach((child, index) => {
+    const current = container.children[index];
+    if (current !== child) {
+      container.insertBefore(child, current ?? null);
+    }
+  });
+}
+
 export interface Fold {
   element: HTMLDetailsElement;
   /**

@@ -4,13 +4,23 @@ import type {
   CoachMessageResult,
   CoachTurn,
   DashboardState,
+  OnboardingStatus,
   ProfileUpdateInput,
+  ScheduleOverride,
+  ScheduleOverrideInput,
   SleepCheckInResponse,
   SleepReport,
   UserProfile,
 } from '../domain/types.ts';
-import { ApiError, api } from './api.ts';
-import { clockTimeIn, isAcuteCrisis, isDistressed, resolveNightMode } from './display-rules.ts';
+import { ApiError, api, type ScheduleState } from './api.ts';
+import {
+  clockTimeIn,
+  isAcuteCrisis,
+  isDistressed,
+  resolveNightMode,
+  resolveTonight,
+  type TonightSchedule,
+} from './display-rules.ts';
 import type { DisplayPreferences, ViewModel } from './view.ts';
 
 export interface StableData {
@@ -44,6 +54,7 @@ function profileInput(profile: UserProfile, preferences: DisplayPreferences): Pr
     routineNotes: profile.routineNotes,
     commonTriggers: profile.commonTriggers,
     playfulMode: profile.playfulMode,
+    reminderLeadMinutes: profile.reminderLeadMinutes,
     ...preferences,
   };
 }
@@ -81,14 +92,49 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
     return { nightModeOverride, festiveSweater };
   }
 
+  function tonight(): TonightSchedule {
+    return resolveTonight(dashboard.profile, dashboard.upcomingOverrides, new Date());
+  }
+
   function isNight(): boolean {
-    const { profile } = dashboard;
+    const { bedtimeStart, bedtimeEnd } = tonight();
     return resolveNightMode(
       preferences().nightModeOverride,
-      clockTimeIn(profile.timezone, new Date()),
-      profile.bedtimeStart,
-      profile.bedtimeEnd,
+      clockTimeIn(dashboard.profile.timezone, new Date()),
+      bedtimeStart,
+      bedtimeEnd,
     );
+  }
+
+  /** Returns a check for whether the profile and revision on screen now are still the ones. */
+  function watchSession(): () => boolean {
+    const profileId = dashboard.profile.id;
+    const profileRevision = dashboard.profileRevision;
+    const generation = sessionGeneration;
+    return () =>
+      generation === sessionGeneration &&
+      dashboard.profile.id === profileId &&
+      dashboard.profileRevision === profileRevision;
+  }
+
+  /** Shows the schedule a write returned, ahead of the next full reload. */
+  function recordSchedule({
+    tonightOverride,
+    upcomingOverrides,
+    effectiveBedtimeStart,
+    effectiveBedtimeEnd,
+    minutesUntilBedtime,
+  }: ScheduleState): void {
+    latestRefresh += 1;
+    dashboard = {
+      ...dashboard,
+      tonightOverride,
+      upcomingOverrides,
+      effectiveBedtimeStart,
+      effectiveBedtimeEnd,
+      minutesUntilBedtime,
+    };
+    events.changed();
   }
 
   function describe(): DataModel {
@@ -99,6 +145,7 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
       dashboard,
       reports,
       preferences: preferences(),
+      tonight: tonight(),
       nightMode,
       acuteCrisis,
       distressed: acuteCrisis || isDistressed(recentReports[0], latestFeedback),
@@ -118,8 +165,8 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
     closedTonight = false;
   }
 
-  /** Puts fetched data on the page. */
-  function adopt(data: StableData): void {
+  /** Puts fetched data on the page. `keptChoices` outlive a new revision of the same profile. */
+  function adopt(data: StableData, keptChoices: DisplayPreferences | null = null): void {
     // A new revision means the same profile was reseeded or erased.
     const profileChanged =
       data.dashboard.profile.id !== dashboard.profile.id ||
@@ -132,18 +179,19 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
     bind();
     if (profileChanged) {
       forgetSession();
+      chosenPreferences = keptChoices;
       events.profileReplaced();
     }
     events.changed();
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(keptChoices: DisplayPreferences | null = null): Promise<void> {
     latestRefresh += 1;
     const thisRefresh = latestRefresh;
     const fetched = await api.loadConsistentSnapshot();
     // A slower, older response must not overwrite a newer one.
     if (thisRefresh === latestRefresh) {
-      adopt(fetched);
+      adopt(fetched, keptChoices);
     } else {
       bind();
     }
@@ -170,10 +218,51 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
       return dashboard;
     },
     preferences,
+    tonight,
     isNight,
     describe,
     bind,
-    refresh,
+    refresh: () => refresh(),
+
+    /**
+     * Skips or reopens first-run setup. The server starts a new profile revision, which is loaded
+     * before this resolves so that the next write is not refused.
+     */
+    async changeOnboardingStatus(status: OnboardingStatus): Promise<void> {
+      await api.setOnboardingStatus(status);
+      // A theme picked before setting up lives only on this page, so carry it across.
+      await refresh(chosenPreferences);
+    },
+
+    /** Returns `null` when the page moved to another profile while the request was in flight. */
+    async saveScheduleOverride(input: ScheduleOverrideInput): Promise<ScheduleOverride | null> {
+      const isSameSession = watchSession();
+      const { override, ...schedule } = await api.saveScheduleOverride(input);
+      if (!isSameSession()) {
+        return null;
+      }
+      recordSchedule(schedule);
+      return override;
+    },
+
+    /** Puts one night back on the regular schedule. */
+    async deleteScheduleOverride(localDate: string): Promise<void> {
+      const isSameSession = watchSession();
+      try {
+        const schedule = await api.deleteScheduleOverride(localDate);
+        if (isSameSession()) {
+          recordSchedule(schedule);
+        }
+      } catch (error) {
+        // Already removed elsewhere, which is what was asked for.
+        if (!(error instanceof ApiError && error.status === 404)) {
+          throw error;
+        }
+      }
+      if (isSameSession()) {
+        await refresh();
+      }
+    },
 
     refreshInBackground(): void {
       refresh().catch((error: unknown) => {
@@ -228,13 +317,7 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
       if (!dashboard.profile.onboarded) {
         return;
       }
-      const profileId = dashboard.profile.id;
-      const profileRevision = dashboard.profileRevision;
-      const generation = sessionGeneration;
-      const isSameSession = () =>
-        generation === sessionGeneration &&
-        dashboard.profile.id === profileId &&
-        dashboard.profileRevision === profileRevision;
+      const isSameSession = watchSession();
       preferenceSaves = preferenceSaves.then(async () => {
         // The demo may have been entered, left, or reset since this choice was made.
         if (!isSameSession()) {

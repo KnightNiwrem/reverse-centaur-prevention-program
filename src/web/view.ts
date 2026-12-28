@@ -4,6 +4,7 @@ import type {
   NightModePreference,
   SleepReport,
 } from '../domain/types.ts';
+import type { TonightSchedule } from './display-rules.ts';
 
 export interface NightFeedback {
   feedback: CheckInFeedback;
@@ -21,6 +22,8 @@ export interface ViewModel {
   /** Every logged night; `dashboard.recentReports` holds only the latest few. */
   reports: SleepReport[];
   preferences: DisplayPreferences;
+  /** Tonight's bedtime by the browser's clock, including any one-night adjustment. */
+  tonight: TonightSchedule;
   nightMode: boolean;
   /** Jokes, flair and cameos give way to plain support. Always true during `acuteCrisis`. */
   distressed: boolean;

@@ -1,12 +1,11 @@
 import type { CoachMessageResult, CoachTurn, MareCameo } from '../../domain/types.ts';
 import { SAFETY_NOTICE } from '../../domain/safety.ts';
 import { allowsMareCameo } from '../display-rules.ts';
-import { button, el, reconcileChildren, revealAndFocus, scrollToElement } from '../dom.ts';
+import { el, reconcileChildren, revealAndFocus, scrollToElement } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
 import { createDepositSlip, type DepositSlip } from './artifacts/deposit-slip.ts';
 import { lullabyOfferCard } from './artifacts/lullaby-offer.ts';
 import { mareCameoCard } from './artifacts/mare-cameo.ts';
-import { centaurComparisonFigures } from './centaur-comparison.ts';
 import type { InlineWidget } from './widgets/widget-frame.ts';
 
 /** How much of the conversation stays on screen: less at night, and only the exchange in a crisis. */
@@ -15,8 +14,6 @@ const VISIBLE_TURNS = { day: 12, night: 6, crisis: 2 };
 interface ChatStreamActions {
   openLullaby(): void;
   openInbox(trigger: HTMLElement): void;
-  openGoalSetup(): void;
-  startDemoTour(): void;
 }
 
 /** A card that this visit added to the conversation, such as a receipt or a search result. */
@@ -41,6 +38,8 @@ export interface ChatStream extends View {
   showWidget(widget: InlineWidget): void;
   /** Takes the editor off the page; with an argument, only if that is the one shown. */
   closeWidget(only?: InlineWidget): void;
+  /** An inline editor is open, though urgent guidance may be keeping it off the page. */
+  readonly hasWidget: boolean;
   /** Scrolls to the newest reply, and whatever it offers, and focuses it. */
   revealLatestReply(): void;
   /** Scrolls to the Chief Safety Mare, or to the newest reply when she is not on screen. */
@@ -97,33 +96,7 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
   let latestEntry: HTMLElement | null = null;
   let visibleCameo: HTMLElement | null = null;
   let renderedLatestId: string | null = null;
-  let welcome: { element: HTMLElement; nightMode: boolean } | null = null;
   let greeting: HTMLElement | null = null;
-
-  function welcomeMessage(nightMode: boolean): HTMLElement {
-    if (welcome?.nightMode !== nightMode) {
-      welcome = {
-        nightMode,
-        element: el(
-          'li',
-          { class: 'chat-turn welcome', 'data-role': 'assistant' },
-          el('p', { class: 'eyebrow' }, 'Stablekeeper'),
-          el('h2', {}, 'I’m an AI. Stop using AI and go to sleep.'),
-          el('div', { class: 'comparison' }, ...centaurComparisonFigures(nightMode)),
-          el('p', {}, 'Sleep well: centaur. Stay up with your agents: horse head.'),
-          el(
-            'div',
-            { class: 'actions' },
-            button('Try the demo', () => actions.startDemoTour(), {
-              class: 'button button-primary',
-            }),
-            button('Set my sleep goal', () => actions.openGoalSetup()),
-          ),
-        ),
-      };
-    }
-    return welcome.element;
-  }
 
   function greetingMessage(nightMode: boolean): HTMLElement {
     greeting ??= el(
@@ -144,15 +117,7 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
 
   /** The line that stands in for a conversation that has not started. */
   function opening({ dashboard, nightMode }: ViewModel): HTMLElement[] {
-    const welcoming = dashboard.coachHistory.length === 0 && !dashboard.profile.onboarded;
-    if (!welcoming) {
-      // Removed, not hidden, along with the portraits inside it.
-      welcome = null;
-    }
-    if (dashboard.coachHistory.length > 0) {
-      return [];
-    }
-    return [welcoming ? welcomeMessage(nightMode) : greetingMessage(nightMode)];
+    return dashboard.coachHistory.length > 0 ? [] : [greetingMessage(nightMode)];
   }
 
   function turnEntry(turn: CoachTurn): TurnEntry {
@@ -348,6 +313,9 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
     element,
     safetySlot,
     render,
+    get hasWidget() {
+      return widget !== null;
+    },
     addReply(result) {
       latestReply = result;
     },

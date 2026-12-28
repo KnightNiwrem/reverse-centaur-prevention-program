@@ -20,6 +20,7 @@ const SEEDED_PROFILE = {
   playfulMode: true,
   nightModeOverride: 'day',
   festiveSweater: false,
+  reminderLeadMinutes: 0,
 };
 
 interface SentRequest {
@@ -33,16 +34,19 @@ interface StartOptions {
   profile?: Partial<typeof SEEDED_PROFILE> | null;
   openaiClient?: ReturnType<typeof fakeOpenAi>;
   width?: number;
+  /** The server's clock. Set the system time to match, which the page reads. */
+  now?: Date;
 }
 
 export async function startStable({
   profile = {},
   openaiClient = fakeOpenAi(),
   width = 1440,
+  now = NOW,
 }: StartOptions = {}) {
   const app = createApp({
     dbPath: ':memory:',
-    now: () => NOW,
+    now: () => now,
     exaClient: fakeExa(),
     openaiClient,
     speechifyClient: fakeSpeechify(),

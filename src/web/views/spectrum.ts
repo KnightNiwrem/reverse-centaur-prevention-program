@@ -4,7 +4,7 @@ import { formatScore, STAGE_LABELS } from '../format.ts';
 
 export interface Spectrum {
   element: HTMLElement;
-  render(avatar: AvatarState): void;
+  render(avatar: Pick<AvatarState, 'stage' | 'scoreHundredths'>): void;
 }
 
 /** The five-zone scale from Reverse Centaur to True Centaur, with a marker at the current score. */

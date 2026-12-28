@@ -49,6 +49,10 @@ export function formatDuration(totalMinutes: number): string {
   return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
 }
 
+export function formatBedtimeWindow(bedtimeStart: string, bedtimeEnd: string): string {
+  return `${bedtimeStart}–${bedtimeEnd}`;
+}
+
 export function formatScore(scoreHundredths: number): string {
   return (scoreHundredths / 100).toFixed(2);
 }

@@ -1,10 +1,14 @@
+import { minutesUntilBedtime, resolveEffectiveSchedule } from '../domain/dates.ts';
 import type {
   CheckInFeedback,
   CoachTurn,
   NightModePreference,
+  ScheduleOverride,
   SleepCauseCategory,
   SleepReport,
+  UserProfile,
 } from '../domain/types.ts';
+import { isValidTimeZone } from './format.ts';
 
 /** Automatic night mode begins this long before the bedtime window, to wind the screen down. */
 const WIND_DOWN_LEAD_MINUTES = 60;
@@ -51,6 +55,42 @@ export function clockTimeIn(timeZone: string, now: Date): string {
 /** `YYYY-MM-DD` in the given timezone. */
 export function calendarDateIn(timeZone: string, now: Date): string {
   return formatIn(timeZone, now, 'en-CA', {});
+}
+
+/** Tonight's bedtime window, after any one-night adjustment. */
+export interface TonightSchedule {
+  bedtimeStart: string;
+  bedtimeEnd: string;
+  /** The adjustment in force, or `null` on the regular schedule. */
+  override: ScheduleOverride | null;
+  /** Whole minutes to the next bedtime; 0 inside the bedtime window. */
+  minutesUntilBedtime: number;
+}
+
+/**
+ * Applies the server's own schedule rules to the browser's clock, so a page left open follows an
+ * adjustment past midnight without waiting for a reload.
+ */
+export function resolveTonight(
+  profile: UserProfile,
+  overrides: readonly ScheduleOverride[],
+  now: Date,
+): TonightSchedule {
+  // A browser may not know a zone the server accepted.
+  const timezone = isValidTimeZone(profile.timezone)
+    ? profile.timezone
+    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { bedtimeStart, bedtimeEnd, override } = resolveEffectiveSchedule(
+    { ...profile, timezone },
+    overrides,
+    now,
+  );
+  return {
+    bedtimeStart,
+    bedtimeEnd,
+    override,
+    minutesUntilBedtime: minutesUntilBedtime(now, timezone, bedtimeStart, bedtimeEnd),
+  };
 }
 
 export function resolveNightMode(

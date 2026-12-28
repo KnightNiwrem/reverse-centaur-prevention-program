@@ -4,6 +4,7 @@ import type { View } from '../../view.ts';
 export type WidgetKind =
   | 'sleep_checkin'
   | 'goal_setup'
+  | 'schedule_adjustment'
   | 'park_idea'
   | 'research'
   | 'bedtime_reading';

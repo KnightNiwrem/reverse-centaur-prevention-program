@@ -23,6 +23,8 @@ interface DemoBarDependencies {
 
 export interface DemoBar extends View {
   goToStep(step: DemoStepNumber): Promise<void>;
+  /** Loads the first beat from a screen without the tour panel, leaving failures to the caller. */
+  start(): Promise<void>;
   /** Moves focus to the tour's heading. */
   focus(): void;
 }
@@ -122,12 +124,14 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     }
   }
 
+  async function load(step: DemoStepNumber): Promise<void> {
+    const response = await api.showDemoStep(step);
+    latest = response;
+    await dependencies.onStep(response);
+  }
+
   function goToStep(step: DemoStepNumber): Promise<void> {
-    return run(async () => {
-      const response = await api.showDemoStep(step);
-      latest = response;
-      await dependencies.onStep(response);
-    });
+    return run(() => load(step));
   }
 
   function goToNeighbor(offset: -1 | 1): void {
@@ -220,6 +224,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
       update();
     },
     goToStep,
+    start: () => load(DEMO_STEPS[0]),
     focus() {
       heading.focus({ preventScroll: true });
     },

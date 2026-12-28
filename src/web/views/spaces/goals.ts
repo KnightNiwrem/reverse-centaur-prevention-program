@@ -2,9 +2,12 @@ import type { UserProfile } from '../../../domain/types.ts';
 import { el, field, runOnce, statusLine } from '../../dom.ts';
 import type { DisplayPreferences, View, ViewModel } from '../../view.ts';
 import { createGoalFields } from '../goal-fields.ts';
+import { createReminderField } from '../reminder-field.ts';
 import { saveProfile } from '../save-profile.ts';
+import { createTonightPlanCard, type TonightPlanActions } from '../tonight-plan-card.ts';
+import { createTriggerPicker } from '../trigger-picker.ts';
 
-interface GoalsDependencies {
+interface GoalsDependencies extends TonightPlanActions {
   currentPreferences(): DisplayPreferences;
   onSaved(profile: UserProfile): Promise<void>;
 }
@@ -14,21 +17,13 @@ export interface GoalsSpace extends View {
   discardEdits(): void;
 }
 
-const COMMON_TRIGGERS = [
-  'Coding agents still running',
-  'Brilliant project ideas',
-  'Racing thoughts',
-  'Doomscrolling',
-  'Work deadlines',
-  'Late caffeine',
-  'Stress or worry',
-];
-
-/** Every setting: the sleep goal, routine, triggers and how playful the stable is. */
+/** Tonight's plan, then every setting: the sleep goal, routine, triggers, reminder and tone. */
 export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
   const fields = createGoalFields();
   const routineNotes = el('textarea', { rows: 2, maxlength: 500 });
-  const triggerList = el('div', { class: 'chip-group' });
+  const triggers = createTriggerPicker();
+  const reminder = createReminderField('Pre-bedtime coach reminder');
+  const tonightPlan = createTonightPlanCard(dependencies);
   const festiveSweater = el('input', { type: 'checkbox' });
   const intro = el('p', { class: 'hint' });
   const status = statusLine();
@@ -36,16 +31,15 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
   let model: ViewModel | null = null;
   let routineEdited = false;
   let sweaterEdited = false;
-  let triggersEdited = false;
-  let triggerInputs: HTMLInputElement[] = [];
 
   const form = el(
     'form',
     { novalidate: true },
-    fields.elements.identity,
+    fields.identityGrid(),
     field('Wind-down routine (optional)', routineNotes).element,
-    el('fieldset', {}, el('legend', {}, 'What usually keeps you up?'), triggerList),
-    fields.elements.playfulMode,
+    el('fieldset', {}, el('legend', {}, 'What usually keeps you up?'), triggers.element),
+    reminder.element,
+    fields.parts.playfulMode,
     el(
       'label',
       { class: 'checkbox' },
@@ -55,7 +49,7 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
     el('div', { class: 'actions' }, submit),
     status.element,
   );
-  const element = el('div', { class: 'goals-space' }, intro, form);
+  const element = el('div', { class: 'goals-space' }, tonightPlan.element, intro, form);
 
   routineNotes.addEventListener('input', () => {
     routineEdited = true;
@@ -63,25 +57,6 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
   festiveSweater.addEventListener('input', () => {
     sweaterEdited = true;
   });
-  triggerList.addEventListener('input', () => {
-    triggersEdited = true;
-  });
-
-  function showTriggers(selected: string[]): void {
-    // Keep triggers saved elsewhere, so saving this form never drops them.
-    const triggers = [...new Set([...COMMON_TRIGGERS, ...selected])];
-    if (triggers.join('\n') !== triggerInputs.map((input) => input.value).join('\n')) {
-      triggerInputs = triggers.map((trigger) => el('input', { type: 'checkbox', value: trigger }));
-      triggerList.replaceChildren(
-        ...triggerInputs.map((input) =>
-          el('label', { class: 'chip' }, input, el('span', {}, input.value)),
-        ),
-      );
-    }
-    for (const input of triggerInputs) {
-      input.checked = selected.includes(input.value);
-    }
-  }
 
   function show(): void {
     if (!model) {
@@ -99,15 +74,15 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
     if (!sweaterEdited) {
       festiveSweater.checked = model.preferences.festiveSweater;
     }
-    if (!triggersEdited) {
-      showTriggers(profile.commonTriggers);
-    }
+    triggers.show(profile.commonTriggers);
+    reminder.show(profile.reminderLeadMinutes);
   }
 
   function discardEdits(): void {
     routineEdited = false;
     sweaterEdited = false;
-    triggersEdited = false;
+    triggers.discardEdits();
+    reminder.discardEdits();
     fields.discardEdits();
     status.clear();
     show();
@@ -123,7 +98,8 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
     const input = {
       ...values,
       routineNotes: routineNotes.value.trim(),
-      commonTriggers: triggerInputs.filter((input) => input.checked).map((input) => input.value),
+      commonTriggers: triggers.selected(),
+      reminderLeadMinutes: reminder.leadMinutes(),
       nightModeOverride: dependencies.currentPreferences().nightModeOverride,
       festiveSweater: festiveSweater.checked,
     };
@@ -139,6 +115,7 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
     element,
     render(next) {
       model = next;
+      tonightPlan.render(next);
       show();
     },
     discardEdits,

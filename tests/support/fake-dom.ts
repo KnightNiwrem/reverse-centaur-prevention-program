@@ -143,10 +143,13 @@ export class FakeElement {
     return nodes;
   }
   append(...nodes: Array<FakeElement | string>): void {
-    this.childNodes.push(...this.adopt(nodes));
+    // Adopting first matters: moving a child of this element replaces the list being added to.
+    const adopted = this.adopt(nodes);
+    this.childNodes.push(...adopted);
   }
   prepend(...nodes: Array<FakeElement | string>): void {
-    this.childNodes.unshift(...this.adopt(nodes));
+    const adopted = this.adopt(nodes);
+    this.childNodes.unshift(...adopted);
   }
   insertBefore(node: FakeElement, reference: FakeElement | null): void {
     node.remove();

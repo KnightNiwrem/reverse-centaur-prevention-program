@@ -11,6 +11,7 @@ import type {
   DemoStepNumber,
   DemoStepResponse,
   ExaResearchResult,
+  ScheduleOverride,
   SleepCheckInResponse,
   UserProfile,
 } from '../domain/types.ts';
@@ -25,7 +26,9 @@ import { createDepositSlip } from './views/artifacts/deposit-slip.ts';
 import { createGoalReceipt } from './views/artifacts/goal-receipt.ts';
 import { createReadingCard } from './views/artifacts/reading-card.ts';
 import { createResearchCard } from './views/artifacts/research-card.ts';
+import { createScheduleReceipt } from './views/artifacts/schedule-receipt.ts';
 import { createChatStream } from './views/chat-stream.ts';
+import { createCoachBriefing } from './views/coach-briefing.ts';
 import { createComposer } from './views/composer.ts';
 import { createMemoryPrivacyView } from './views/memory-privacy.ts';
 import { createGoalsSpace } from './views/spaces/goals.ts';
@@ -35,6 +38,7 @@ import { createGoalSetupWidget } from './views/widgets/goal-setup.ts';
 import { createParkIdeaWidget } from './views/widgets/park-idea.ts';
 import { createReadingWidget } from './views/widgets/reading-lookup.ts';
 import { createResearchWidget } from './views/widgets/research-lookup.ts';
+import { createScheduleAdjustmentWidget } from './views/widgets/schedule-adjustment.ts';
 import { createCheckInWidget } from './views/widgets/sleep-check-in.ts';
 import type { InlineWidget, WidgetKind } from './views/widgets/widget-frame.ts';
 
@@ -47,7 +51,6 @@ interface PanelDependencies {
   shell: Pick<Shell, 'goTo' | 'ensureChatVisible'>;
   redraw(): void;
   openLullaby(): void;
-  startDemoTour(): void;
   onReset(result: ResetResult): Promise<void>;
 }
 
@@ -87,8 +90,25 @@ export function createProfilePanels(dependencies: PanelDependencies) {
       checkIn.open();
     } else if (kind === 'goal_setup') {
       goalSetup.open();
+    } else if (kind === 'schedule_adjustment') {
+      scheduleAdjustment.open();
     }
     goToWidget(kind);
+  }
+
+  /** Opens the plan already saved for one night. */
+  function editAdjustment(localDate: string): void {
+    shell.ensureChatVisible();
+    scheduleAdjustment.open({ localDate });
+    goToWidget('schedule_adjustment');
+  }
+
+  function openAdjustment(localDate?: string): void {
+    if (localDate) {
+      editAdjustment(localDate);
+    } else {
+      openWidget('schedule_adjustment');
+    }
   }
 
   function editNight(localDate: string, { openNotes = false } = {}): void {
@@ -99,11 +119,16 @@ export function createProfilePanels(dependencies: PanelDependencies) {
 
   /** The coach offers an editor. It comes into view without taking focus from the user. */
   function offerWidget(action: CoachUiAction): void {
-    if (action.kind === 'schedule_adjustment') return;
-    if (action.kind === 'sleep_checkin') {
-      checkIn.open({ prefill: action.prefill });
-    } else {
-      goalSetup.open({ prefill: action.prefill });
+    switch (action.kind) {
+      case 'sleep_checkin':
+        checkIn.open({ prefill: action.prefill });
+        break;
+      case 'goal_setup':
+        goalSetup.open({ prefill: action.prefill });
+        break;
+      case 'schedule_adjustment':
+        scheduleAdjustment.open({ prefill: action.prefill });
+        break;
     }
     const widget = showWidget(action.kind);
     if (widget) {
@@ -125,6 +150,21 @@ export function createProfilePanels(dependencies: PanelDependencies) {
   }
 
   const attachedCheckInDates = new Set<string>();
+  const attachedScheduleDates = new Set<string>();
+
+  async function onScheduleSaved({ localDate }: ScheduleOverride): Promise<void> {
+    const receipt = createScheduleReceipt(localDate, {
+      edit: () => editAdjustment(localDate),
+      async reset() {
+        await store.deleteScheduleOverride(localDate);
+        composer.focusTools();
+      },
+    });
+    attachedScheduleDates.add(localDate);
+    chat.attach(`schedule:${localDate}`, receipt);
+    replaceWidget(scheduleAdjustment, receipt.element);
+    await store.refresh();
+  }
 
   async function onCheckInSaved(response: SleepCheckInResponse): Promise<void> {
     if (!store.recordCheckIn(response)) {
@@ -247,8 +287,6 @@ export function createProfilePanels(dependencies: PanelDependencies) {
   const chat = createChatStream({
     openLullaby,
     openInbox: (trigger) => shell.goTo('inbox', trigger),
-    openGoalSetup: () => openWidget('goal_setup'),
-    startDemoTour: dependencies.startDemoTour,
   });
   const composer = createComposer({ onReply: onCoachReply, openWidget, openLullaby });
   const checkIn = createCheckInWidget({ onSaved: onCheckInSaved, onDismiss: dismissWidget });
@@ -270,9 +308,15 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     onResult: (result) => showLookup(reading, () => attachReading(result)),
     onDismiss: dismissWidget,
   });
+  const scheduleAdjustment = createScheduleAdjustmentWidget({
+    save: store.saveScheduleOverride,
+    onSaved: onScheduleSaved,
+    onDismiss: dismissWidget,
+  });
   const widgets: Record<WidgetKind, InlineWidget> = {
     sleep_checkin: checkIn,
     goal_setup: goalSetup,
+    schedule_adjustment: scheduleAdjustment,
     park_idea: parkIdea,
     research,
     bedtime_reading: reading,
@@ -300,6 +344,24 @@ export function createProfilePanels(dependencies: PanelDependencies) {
   const goals = createGoalsSpace({
     currentPreferences: store.preferences,
     onSaved: onSettingsSaved,
+    adjust: openAdjustment,
+    reset: store.deleteScheduleOverride,
+  });
+  const briefing = createCoachBriefing({
+    isFormOpen: () => chat.hasWidget,
+    draftMessage(message) {
+      shell.ensureChatVisible();
+      composer.prefill(message);
+    },
+    openWidget,
+    openLullaby,
+    openInbox: (trigger) => shell.goTo('inbox', trigger),
+    editAdjustment,
+    async resetAdjustment(localDate) {
+      await store.deleteScheduleOverride(localDate);
+      composer.focusTools();
+    },
+    onDismiss: () => composer.focusTools(),
   });
   const memoryPrivacy = createMemoryPrivacyView({
     onChanged: store.refresh,
@@ -315,6 +377,12 @@ export function createProfilePanels(dependencies: PanelDependencies) {
           chat.detach(`check-in:${localDate}`);
         }
       }
+      for (const localDate of attachedScheduleDates) {
+        if (!next.dashboard.upcomingOverrides.some((known) => known.localDate === localDate)) {
+          attachedScheduleDates.delete(localDate);
+          chat.detach(`schedule:${localDate}`);
+        }
+      }
     },
   };
 
@@ -322,6 +390,7 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     reconcileReceipts,
     ...Object.values(widgets),
     chat,
+    briefing,
     composer,
     inbox,
     history,
@@ -330,6 +399,7 @@ export function createProfilePanels(dependencies: PanelDependencies) {
   ];
   const content: ShellContent = {
     safetySlot: chat.safetySlot,
+    briefing: briefing.element,
     stream: chat.element,
     composer: composer.element,
     spaces: { inbox: inbox.element, history: history.element, goals: goals.element },
@@ -342,6 +412,8 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     openWidget,
     editNight,
     closeToolsMenu: composer.closeToolsMenu,
+    /** Updates the countdown without redrawing everything. */
+    refreshBriefing: briefing.render,
     discardGoalEdits: goals.discardEdits,
     /** Takes the inline editor off the page; what was typed stays in it. */
     closeWidget: () => chat.closeWidget(),

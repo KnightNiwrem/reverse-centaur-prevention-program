@@ -24,6 +24,7 @@ interface ShellParts {
 /** The parts of the page that are rebuilt when the profile on screen changes. */
 export interface ShellContent {
   safetySlot: HTMLElement;
+  briefing: HTMLElement;
   stream: HTMLElement;
   composer: HTMLElement;
   spaces: Record<Space, HTMLElement>;
@@ -40,6 +41,8 @@ export interface Shell {
   ensureChatVisible(): void;
   toggleSidebar(): void;
   closeDrawer(): void;
+  /** Focuses the workspace, for when the screen that had focus has gone. */
+  focusMain(): void;
   dispose(): void;
 }
 
@@ -183,7 +186,7 @@ export function createShell(parts: ShellParts): Shell {
     },
     mount(content) {
       spaces = content.spaces;
-      chat.replaceChildren(content.safetySlot, content.stream, content.composer);
+      chat.replaceChildren(content.safetySlot, content.briefing, content.stream, content.composer);
       spaceBody.replaceChildren();
       apply();
     },
@@ -207,6 +210,9 @@ export function createShell(parts: ShellParts): Shell {
       }
     },
     closeDrawer,
+    focusMain() {
+      main.focus({ preventScroll: true });
+    },
     dispose() {
       document.removeEventListener('keydown', closeOnEscape);
       sidebarDocked.removeEventListener('change', followWidth);

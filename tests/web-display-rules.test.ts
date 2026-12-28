@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import type { CheckInFeedback, CoachTurn, SleepReport } from '../src/domain/types.ts';
+import type {
+  CheckInFeedback,
+  CoachTurn,
+  ScheduleOverride,
+  SleepReport,
+  UserProfile,
+} from '../src/domain/types.ts';
 import {
   allowsMareCameo,
   calendarDateIn,
@@ -7,6 +13,7 @@ import {
   isAcuteCrisis,
   isDistressed,
   resolveNightMode,
+  resolveTonight,
 } from '../src/web/display-rules.ts';
 
 const automaticNightAt = (clockTime: string, start = '23:00', end = '07:00') =>
@@ -30,6 +37,36 @@ describe('resolveNightMode', () => {
     expect(automaticNightAt('23:15', '00:30', '08:00')).toBe(false);
     expect(automaticNightAt('23:30', '00:30', '08:00')).toBe(true);
     expect(automaticNightAt('08:00', '00:30', '08:00')).toBe(false);
+  });
+});
+
+describe('resolveTonight', () => {
+  const profile = {
+    timezone: 'UTC',
+    bedtimeStart: '23:00',
+    bedtimeEnd: '07:00',
+    goalMinutes: 480,
+  } as UserProfile;
+  const wedding = {
+    localDate: '2026-12-27',
+    bedtimeStart: '01:00',
+    bedtimeEnd: '09:00',
+    goalMinutes: null,
+  } as ScheduleOverride;
+  const at = (instant: string) => resolveTonight(profile, [wedding], new Date(instant));
+
+  test('follows an adjustment past midnight, then returns to the regular schedule', () => {
+    expect(at('2026-12-27T12:00:00Z')).toMatchObject({ bedtimeStart: '01:00', override: wedding });
+    expect(at('2026-12-28T00:30:00Z')).toMatchObject({
+      override: wedding,
+      minutesUntilBedtime: 30,
+    });
+    expect(at('2026-12-28T06:00:00Z')).toMatchObject({ bedtimeStart: '23:00', override: null });
+  });
+
+  test('uses the browser timezone when the saved one is unknown here', () => {
+    const resolved = resolveTonight({ ...profile, timezone: 'Not/AZone' }, [], new Date());
+    expect(resolved.bedtimeStart).toBe('23:00');
   });
 });
 

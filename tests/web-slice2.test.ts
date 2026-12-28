@@ -120,7 +120,17 @@ function model(change: ModelChange = {}): ViewModel {
   const { dashboard, ...rest } = change;
   return {
     dashboard: {
-      profile: { id: 'local', playfulMode: true, onboarded: true, displayName: '' },
+      profile: {
+        id: 'local',
+        playfulMode: true,
+        onboarded: true,
+        onboardingStatus: 'completed',
+        reminderLeadMinutes: 0,
+        displayName: '',
+        timezone: 'UTC',
+        bedtimeStart: '23:00',
+        bedtimeEnd: '07:00',
+      },
       avatar: {
         stage: 'human',
         stageLabel: 'Human',
@@ -150,10 +160,21 @@ function model(change: ModelChange = {}): ViewModel {
       demoStep: null,
       demoScenarioLabel: null,
       todayLocalDate: TODAY,
+      tonightOverride: null,
+      upcomingOverrides: [],
+      effectiveBedtimeStart: '23:00',
+      effectiveBedtimeEnd: '07:00',
+      minutesUntilBedtime: 780,
       ...dashboard,
     } as DashboardState,
     reports: [],
     preferences: { nightModeOverride: 'auto', festiveSweater: false },
+    tonight: {
+      bedtimeStart: '23:00',
+      bedtimeEnd: '07:00',
+      override: null,
+      minutesUntilBedtime: 780,
+    },
     nightMode: false,
     distressed: false,
     acuteCrisis: false,
@@ -343,6 +364,7 @@ const sidebarActions = {
   toggleSweater: () => {},
   startDemoTour: () => {},
   addNote: () => {},
+  openUrgentHelp: () => {},
 };
 
 describe('stable chrome', () => {
@@ -375,6 +397,7 @@ describe('stable chrome', () => {
       openAvatarSheet: () => {},
       changePreferences: () => {},
       openDemoTour: () => {},
+      openUrgentHelp: () => {},
     });
     const [score] = findByClass(topBar.element, 'pill-score');
     topBar.render(model());
@@ -547,8 +570,6 @@ const stream = (openLullaby: () => void = () => {}) =>
   createChatStream({
     openLullaby,
     openInbox: () => {},
-    openGoalSetup: () => {},
-    startDemoTour: () => {},
   });
 
 const composer = () =>

@@ -78,23 +78,466 @@ const blankGoal = {
   routineNotes: '',
 };
 
+const gate = (workspace: Stable) => workspace.one('onboarding-gate');
+const field = (scope: FakeElement, label: string) => {
+  const found = findAll(scope, 'label').find((item) => item.textContent === label);
+  const control = scope.descendants().find((element) => element.id === found?.getAttribute('for'));
+  if (!control) {
+    throw new Error(`No field labelled "${label}"`);
+  }
+  return control;
+};
+const personalProfile = (workspace: Stable) => workspace.app.db.getOrCreateProfile('local');
+/** The heading of the gate step on show; the other step stays in the form, hidden. */
+const gateHeading = (workspace: Stable) => {
+  const isShown = (element: FakeElement | null): boolean =>
+    element === null || (!element.hidden && isShown(element.parent));
+  return findAll(gate(workspace), 'h1').find(isShown)?.textContent;
+};
+
+async function finishDemo(workspace: Stable, lastStep: number): Promise<void> {
+  const demo = workspace.one('demo-bar');
+  for (let step = 1; step < lastStep; step += 1) {
+    await press(findByClass(demo, 'demo-nav')[0], 'Next');
+  }
+  await press(demo, 'Exit demo');
+}
+
 describe('first visit', () => {
-  test('greets in the conversation, with both centaurs and a route to the goal widget', async () => {
+  test('shows the gate instead of the workspace, with both centaurs and three routes', async () => {
     const workspace = await start({ profile: null });
-    const welcome = workspace.one('welcome');
-    expect(welcome.textContent).toContain('I’m an AI. Stop using AI and go to sleep.');
-    expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(2);
-    expect(absent(workspace, 'widget')).toBe(true);
+    expect(absent(workspace, 'app-shell')).toBe(true);
+    expect(absent(workspace, 'chat-turn')).toBe(true);
+    expect(gate(workspace).textContent).toContain('I’m an AI. Stop using AI and go to sleep.');
+    expect(findByClass(gate(workspace), 'comparison-portrait')).toHaveLength(2);
+    expect(
+      findByClass(gate(workspace), 'gate-actions')[0].children.map((child) => child.textContent),
+    ).toEqual(['Set my sleep goal', 'Try the 8-step demo', 'Skip for now']);
+    expect(findByClass(gate(workspace), 'gate-hint')[0].hidden).toBe(true);
+    expect(workspace.writes()).toEqual([]);
+  });
 
-    await press(welcome, 'Set my sleep goal');
-    const widget = workspace.one('goal-widget');
-    expect(workspace.one('prefilled-badge').hidden).toBe(true);
+  test('leaving the demo early returns to the gate, with no completion note', async () => {
+    const workspace = await start({ profile: null });
+    await press(gate(workspace), 'Try the 8-step demo');
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(workspace.one('demo-launch').textContent).toBe('Demo 1/8');
+
+    await finishDemo(workspace, 3);
+    expect(absent(workspace, 'app-shell')).toBe(true);
+    expect(findByClass(gate(workspace), 'gate-hint')[0].hidden).toBe(true);
+    expect(personalProfile(workspace).onboardingStatus).toBe('pending');
+  });
+
+  test('finishing all eight beats returns to the gate with an invitation', async () => {
+    const workspace = await start({ profile: null });
+    await press(gate(workspace), 'Try the 8-step demo');
+    await finishDemo(workspace, 8);
+    const hint = findByClass(gate(workspace), 'gate-hint')[0];
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toBe('Demo complete — ready to set up your own schedule?');
+  });
+
+  test('skipping enters the workspace on the new revision, keeping the chosen theme', async () => {
+    const workspace = await start({ profile: null });
+    pick(gate(workspace), 'theme', 'day');
+    await press(gate(workspace), 'Skip for now');
+
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(personalProfile(workspace).onboardingStatus).toBe('skipped');
+    expect(findByClass(workspace.one('chat'), 'chat-turn')).toHaveLength(1);
+    expect(findByClass(workspace.nav('goals'), 'nav-meta')[0].textContent).toBe('Not set');
+    const chosen = inputs(workspace.one('top-bar')).find((input) => input.checked);
+    expect(chosen?.value).toBe('day');
+
+    // The next write is bound to the revision that skipping started.
+    await press(workspace.one('composer-chips'), 'Park an idea');
+    const form = workspace.one('park-idea-widget');
+    const [title, firstStep] = inputs(form);
+    type(title, idea.title);
+    type(findAll(form, 'textarea')[0], idea.essence);
+    type(firstStep, idea.morningNextStep);
+    await submit(form);
+    expect(findByClass(workspace.root, 'deposit-slip')).toHaveLength(1);
+    expect(workspace.one('stale-banner').hidden).toBe(true);
+  });
+
+  test('the two-step setup saves every choice and enters the workspace', async () => {
+    const workspace = await start({ profile: null });
+    await press(gate(workspace), 'Set my sleep goal');
+    expect(gateHeading(workspace)).toBe('Your regular schedule');
+    await press(gate(workspace), '7.5h');
+    expect(findButton(gate(workspace), '7.5h').getAttribute('aria-pressed')).toBe('true');
+    type(field(gate(workspace), 'Bedtime'), '22:30');
+    await press(gate(workspace), 'Next: Wind-down style →');
+
+    expect(gateHeading(workspace)).toBe('How should your coach help?');
+    const trigger = inputs(gate(workspace)).find((input) => input.value === 'Racing thoughts');
+    if (!trigger) {
+      throw new Error('No trigger chip');
+    }
+    trigger.checked = true;
+    trigger.dispatch('input');
+    type(field(gate(workspace), 'Something else (optional)'), 'Release nights');
+    type(field(gate(workspace), 'Wind-down routine (optional)'), 'Read a page');
+    const reminder = field(gate(workspace), 'Pre-bedtime browser reminder');
+    reminder.value = '30';
+    reminder.dispatch('change');
+    expect(workspace.writes()).toEqual([]);
+    await submit(gate(workspace));
+
+    expect(workspace.writes()).toEqual(['/api/profile']);
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(personalProfile(workspace)).toMatchObject({
+      onboardingStatus: 'completed',
+      goalMinutes: 450,
+      bedtimeStart: '22:30',
+      reminderLeadMinutes: 30,
+      routineNotes: 'Read a page',
+      commonTriggers: ['Racing thoughts', 'Release nights'],
+    });
+    expect(findByClass(workspace.nav('goals'), 'nav-meta')[0].textContent).toBe('22:30–07:00');
+  });
+
+  test('the first step can be saved straight away, but not while incomplete', async () => {
+    const workspace = await start({ profile: null });
+    await press(gate(workspace), 'Set my sleep goal');
+    type(field(gate(workspace), 'Bedtime'), '');
+    await press(gate(workspace), 'Next: Wind-down style →');
+    await press(gate(workspace), 'Save & enter');
+    expect(gateHeading(workspace)).toBe('Your regular schedule');
+    expect(gate(workspace).textContent).toContain('Choose a bedtime.');
+    expect(workspace.writes()).toEqual([]);
+
+    type(field(gate(workspace), 'Bedtime'), '23:15');
+    await press(gate(workspace), 'Save & enter');
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(personalProfile(workspace).bedtimeStart).toBe('23:15');
+  });
+
+  test('an out-of-date gate says so and recovers', async () => {
+    const workspace = await start({ profile: null });
+    // Setup is skipped in another tab, which starts a new revision.
+    await workspace.writeElsewhere('POST', '/api/profile/onboarding', { status: 'skipped' });
+    await press(gate(workspace), 'Skip for now');
+
+    const banner = workspace.one('stale-banner');
+    expect(gate(workspace).contains(banner)).toBe(true);
+    expect(banner.hidden).toBe(false);
+    await press(banner, 'Refresh view');
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(workspace.one('stale-banner').hidden).toBe(true);
+  });
+
+  test('after dark, going to bed comes first', async () => {
+    const workspace = await start({ profile: null });
+    pick(gate(workspace), 'theme', 'night');
+    await workspace.idle();
+    expect(gate(workspace).textContent).toContain('It’s late. Let’s keep this brief.');
+    expect(
+      findByClass(gate(workspace), 'gate-actions')[0].children.map((child) => child.textContent),
+    ).toEqual(['Skip straight to quiet wind-down', 'Set my sleep goal', 'Try the demo']);
+
+    await press(gate(workspace), 'Skip straight to quiet wind-down');
+    expect(absent(workspace, 'onboarding-gate')).toBe(true);
+    expect(workspace.chips()).toEqual(['Park an idea', 'Bedtime reading', 'Operation Lullaby']);
+  });
+});
+
+const coachProposes = (args: object) =>
+  scriptedOpenAi(
+    {
+      status: 'completed',
+      output: [
+        call('present_schedule_adjustment', {
+          localDate: '',
+          bedtimeStart: '',
+          bedtimeEnd: '',
+          goalMinutes: '',
+          reason: '',
+          note: '',
+          ...args,
+        }),
+      ],
+    },
+    reply('Check tonight’s plan before saving.'),
+  ).openaiClient;
+
+const goalsMeta = (workspace: Stable) =>
+  findByClass(workspace.nav('goals'), 'nav-meta')[0].textContent;
+const theme = () => document.documentElement.dataset.theme;
+const briefing = (workspace: Stable) => workspace.one('coach-briefing');
+const briefingActions = (workspace: Stable) =>
+  findByClass(briefing(workspace), 'briefing-actions')[0].children.map(
+    (child) => child.textContent,
+  );
+
+describe('one-night schedule adjustments', () => {
+  test('a coach proposal is saved on confirmation, shifts Night Mode and resets cleanly', async () => {
+    // At 10:00 an adjusted bedtime of 10:30 falls inside the hour of automatic wind-down.
+    const workspace = await start({
+      profile: { nightModeOverride: 'auto' },
+      openaiClient: coachProposes({
+        bedtimeStart: '10:30',
+        bedtimeEnd: '18:00',
+        goalMinutes: '420',
+        reason: 'Night shift swap',
+      }),
+    });
+    expect(theme()).toBe('day');
+    await workspace.say('I have to sleep early today.');
+
+    const widget = workspace.one('schedule-widget');
+    expect(findByClass(widget, 'prefilled-badge')[0].hidden).toBe(false);
+    expect(field(widget, 'Occasion').value).toBe('Night shift swap');
+    expect(field(widget, 'Night of').value).toBe('2026-12-27');
+    expect(field(widget, 'Adjusted bedtime').value).toBe('10:30');
+    expect(field(widget, 'Target sleep (hours, optional)').value).toBe('7');
+    expect(widget.textContent).toContain(
+      'Regular schedule (23:00–07:00) resumes automatically afterward.',
+    );
+    expect(briefing(workspace).hidden).toBe(true);
+    expect(workspace.writes()).toEqual(['/api/coach/message']);
+
     await submit(widget);
+    expect(workspace.writes()).toEqual(['/api/coach/message', '/api/schedule/override']);
+    expect(absent(workspace, 'schedule-widget')).toBe(true);
+    const receipt = workspace.one('schedule-receipt');
+    expect(receipt.textContent).toContain('10:30–18:00 · 7h 0m target · Night shift swap');
+    expect(theme()).toBe('night');
+    expect(goalsMeta(workspace)).toBe('Tonight 10:30');
+    expect(personalProfile(workspace).bedtimeStart).toBe('23:00');
 
-    expect(workspace.one('goal-receipt').textContent).toContain('Sleep goal saved · ');
-    expect(absent(workspace, 'goal-widget')).toBe(true);
-    // Saving onboards the profile, so the welcome makes way for the receipt.
-    expect(absent(workspace, 'welcome')).toBe(true);
+    await press(receipt, 'Reset to regular');
+    expect(absent(workspace, 'schedule-receipt')).toBe(true);
+    expect(theme()).toBe('day');
+    expect(goalsMeta(workspace)).toBe('23:00–07:00');
+    expect(workspace.app.db.listScheduleOverrides('local')).toEqual([]);
+  });
+
+  test('can be made from the tools menu without a model, and edited from its receipt', async () => {
+    const workspace = await start();
+    await press(workspace.one('tools-menu-panel'), 'Adjust tonight’s plan');
+    const widget = workspace.one('schedule-widget');
+    await submit(widget);
+    expect(widget.textContent).toContain('Name the occasion, or tap one above.');
+    expect(workspace.writes()).toEqual([]);
+
+    await press(widget, 'Travel');
+    expect(findButton(widget, 'Travel').getAttribute('aria-pressed')).toBe('true');
+    type(field(widget, 'Adjusted bedtime'), '01:00');
+    type(field(widget, 'Adjusted wake time'), '09:00');
+    await submit(widget);
+    expect(workspace.writes()).toEqual(['/api/schedule/override']);
+
+    await press(workspace.one('schedule-receipt'), 'Edit');
+    const editing = workspace.one('schedule-widget');
+    expect(field(editing, 'Occasion').value).toBe('Travel');
+    expect(field(editing, 'Adjusted bedtime').value).toBe('01:00');
+    type(field(editing, 'Adjusted bedtime'), '01:30');
+    await submit(editing);
+    expect(findByClass(workspace.root, 'schedule-receipt')).toHaveLength(1);
+    expect(workspace.one('schedule-receipt').textContent).toContain('01:30–09:00 · Travel');
+  });
+
+  test('Sleep Goals shows tonight and the nights ahead, and resets either', async () => {
+    const workspace = await start();
+    for (const [localDate, reason] of [
+      ['2026-12-27', 'Wedding'],
+      ['2027-01-02', 'Early flight'],
+    ]) {
+      await workspace.writeElsewhere('PUT', '/api/schedule/override', {
+        localDate,
+        bedtimeStart: '01:00',
+        bedtimeEnd: '09:00',
+        reason,
+      });
+    }
+    workspace.root.dispatch('visibilitychange');
+    await workspace.idle();
+    workspace.nav('goals').click();
+    const card = workspace.one('tonight-card');
+    expect(card.textContent).toContain('01:00–09:00 · Wedding');
+    expect(findByClass(card, 'upcoming-nights')[0].textContent).toContain('Early flight');
+
+    await press(card, 'Reset to regular');
+    expect(card.textContent).toContain('Following regular schedule');
+    expect(card.textContent).toContain('Early flight');
+    await press(card, 'Adjust tonight only');
+    expect(field(workspace.one('schedule-widget'), 'Night of').value).toBe('2026-12-27');
+    expect(field(workspace.one('schedule-widget'), 'Occasion').value).toBe('');
+  });
+
+  test('a night already under way can be reset but no longer edited', async () => {
+    const afterMidnight = new Date('2026-12-28T00:30:00Z');
+    setSystemTime(afterMidnight);
+    try {
+      const workspace = await start({ now: afterMidnight });
+      workspace.app.db.upsertScheduleOverride(
+        { bedtimeStart: '01:00', bedtimeEnd: '09:00', reason: 'Wedding' },
+        new Date('2026-12-27T12:00:00Z'),
+      );
+      workspace.root.dispatch('visibilitychange');
+      await workspace.idle();
+      workspace.nav('goals').click();
+      const card = workspace.one('tonight-card');
+      expect(card.textContent).toContain('01:00–09:00 · Wedding');
+      expect(findAll(card, 'button').map((item) => item.textContent)).toEqual(['Reset to regular']);
+      await press(card, 'Reset to regular');
+      expect(card.textContent).toContain('Following regular schedule');
+    } finally {
+      setSystemTime(NOW);
+    }
+  });
+});
+
+describe('coach check-in', () => {
+  test('mentions an approaching bedtime, drafting a message without sending it', async () => {
+    const workspace = await start({ profile: { bedtimeStart: '11:00' } });
+    expect(briefing(workspace).textContent).toContain('Bedtime is in 60 min (11:00).');
+    expect(briefingActions(workspace)).toEqual([
+      'Wrap up with coach',
+      'Park a thought',
+      'Tonight’s different',
+    ]);
+    await press(briefing(workspace), 'Wrap up with coach');
+    expect(inputs(workspace.one('composer-form'))[0].value).toBe('Help me wrap up for bed.');
+    expect(workspace.writes()).toEqual([]);
+
+    await press(briefing(workspace), 'Tonight’s different');
+    expect(briefing(workspace).hidden).toBe(true);
+    await press(workspace.one('schedule-widget'), 'Dismiss');
+    expect(briefing(workspace).hidden).toBe(false);
+  });
+
+  test('asks about last night, then sums up tonight once it is logged', async () => {
+    const workspace = await start();
+    expect(briefingActions(workspace)).toEqual(['Log last night', 'Adjust tonight']);
+    await press(briefing(workspace), 'Log last night');
+    const widget = workspace.one('check-in-widget');
+    type(textInput(widget, '24'), '8');
+    pick(widget, 'quality', '4');
+    pick(widget, 'cause', 'rested');
+    await submit(widget);
+    expect(briefing(workspace).textContent).toContain('Tonight: 23:00–07:00');
+    expect(workspace.chips()).toEqual(['Adjust tonight', 'Park an idea', 'Sleep research']);
+
+    await press(workspace.one('composer-chips'), 'Adjust tonight');
+    await press(workspace.one('schedule-widget'), 'Late deadline');
+    await submit(workspace.one('schedule-widget'));
+    expect(briefing(workspace).textContent).toContain('Tonight adjusted: 23:00–07:00 · Late');
+    expect(briefingActions(workspace)).toEqual(['Edit', 'Reset']);
+    await press(briefing(workspace), 'Reset');
+    expect(briefingActions(workspace)).toEqual(['Adjust tonight']);
+  });
+
+  test('keeps it light at night, names an adjustment and can be dismissed', async () => {
+    const workspace = await start({ profile: { nightModeOverride: 'night' } });
+    expect(briefing(workspace).textContent).toContain('Wind-down window (23:00). Keep it light.');
+    expect(briefingActions(workspace)).toEqual([
+      'Park a thought',
+      'Bedtime reading',
+      'Operation Lullaby',
+      'Adjust tonight',
+    ]);
+    await press(briefing(workspace), 'Adjust tonight');
+    await press(workspace.one('schedule-widget'), 'Travel');
+    type(field(workspace.one('schedule-widget'), 'Adjusted bedtime'), '01:00');
+    await submit(workspace.one('schedule-widget'));
+    expect(briefing(workspace).textContent).toContain(
+      'Tonight’s adjusted bedtime: 01:00 (Travel).',
+    );
+
+    findByClass(briefing(workspace), 'briefing-dismiss')[0].click();
+    expect(briefing(workspace).hidden).toBe(true);
+    pick(workspace.one('top-bar'), 'theme', 'day');
+    await workspace.idle();
+    // Dismissing one part of the day leaves the others.
+    expect(briefing(workspace).hidden).toBe(false);
+  });
+
+  test('steps aside for urgent guidance', async () => {
+    const workspace = await start();
+    expect(briefing(workspace).hidden).toBe(false);
+    await workspace.say('I want to kill myself tonight.');
+    expect(briefing(workspace).hidden).toBe(true);
+  });
+});
+
+describe('urgent help', () => {
+  test('opens from the gate without a request', async () => {
+    const workspace = await start({ profile: null });
+    const dialog = workspace.one('urgent-help');
+    workspace.sent.length = 0;
+    await press(gate(workspace), 'Urgent help');
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('emergency services');
+    expect(dialog.textContent).toContain('988');
+    await press(dialog, 'Close');
+    expect(dialog.open).toBe(false);
+    expect(workspace.sent).toEqual([]);
+  });
+
+  test('opens from the top bar and from the phone drawer', async () => {
+    const workspace = await start({ width: 390 });
+    const dialog = workspace.one('urgent-help');
+    await press(workspace.one('top-bar'), 'Urgent help');
+    expect(dialog.open).toBe(true);
+    await press(dialog, 'Close');
+
+    workspace.one('sidebar-toggle').click();
+    await press(workspace.one('stable-sidebar'), 'Urgent help');
+    expect(dialog.open).toBe(true);
+    // The drawer closes first, so focus has somewhere visible to return to.
+    expect(workspace.one('stable-sidebar').inert).toBe(true);
+  });
+});
+
+describe('bedtime reminder setting', () => {
+  test('asks permission only when a reminder is chosen, and survives a theme change', async () => {
+    let requests = 0;
+    const permissions = window as unknown as { Notification?: unknown };
+    permissions.Notification = {
+      permission: 'default',
+      async requestPermission() {
+        requests += 1;
+        return 'denied';
+      },
+    };
+    try {
+      const workspace = await start();
+      workspace.nav('goals').click();
+      const space = workspace.one('goals-space');
+      const reminder = field(space, 'Pre-bedtime coach reminder');
+      reminder.value = '0';
+      reminder.dispatch('change');
+      expect(requests).toBe(0);
+      reminder.value = '45';
+      reminder.dispatch('change');
+      await workspace.idle();
+      expect(requests).toBe(1);
+      expect(space.textContent).toContain('Your browser is blocking notifications');
+      await submit(space);
+      expect(personalProfile(workspace).reminderLeadMinutes).toBe(45);
+
+      pick(workspace.one('top-bar'), 'theme', 'night');
+      await workspace.idle();
+      expect(personalProfile(workspace)).toMatchObject({
+        nightModeOverride: 'night',
+        reminderLeadMinutes: 45,
+      });
+    } finally {
+      delete permissions.Notification;
+    }
+  });
+});
+
+describe('a saved reminder', () => {
+  test('says so when this browser cannot deliver it', async () => {
+    const workspace = await start({ profile: { reminderLeadMinutes: 30 } });
+    workspace.nav('goals').click();
+
+    expect(workspace.one('goals-space').textContent).toContain('can’t show notifications');
   });
 });
 
@@ -386,7 +829,8 @@ describe('privacy and freshness', () => {
 
     await press(banner, 'Refresh view');
     expect(workspace.one('stale-banner').hidden).toBe(true);
-    expect(findByClass(workspace.root, 'welcome')).toHaveLength(1);
+    // The erased profile has not been set up, so this is a first visit again.
+    expect(findByClass(workspace.root, 'onboarding-gate')).toHaveLength(1);
   });
 });
 

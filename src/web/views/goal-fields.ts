@@ -55,27 +55,60 @@ export function createGoalFields() {
     }
   }
 
+  /** Each part on its own, for a form that lays them out itself. */
+  const parts = {
+    displayName: fields.displayName.element,
+    timezone: el(
+      'div',
+      {},
+      fields.timezone.element,
+      el(
+        'datalist',
+        { id: timezoneListId },
+        ...Intl.supportedValuesOf('timeZone').map((name) => el('option', { value: name })),
+      ),
+    ),
+    goal: el(
+      'div',
+      { class: 'field-pair' },
+      fields.goalHours.element,
+      fields.goalRemainder.element,
+    ),
+    bedtimeWindow: el(
+      'div',
+      { class: 'field-pair' },
+      fields.bedtimeStart.element,
+      fields.bedtimeEnd.element,
+    ),
+    playfulMode: el(
+      'label',
+      { class: 'checkbox' },
+      playfulMode,
+      el('span', {}, 'Playful mode: AI jokes and the odd Chief Safety Mare'),
+    ),
+  };
+
   return {
-    elements: {
-      identity: el(
+    parts,
+    /** Every setting but playful mode, in the compact order the settings forms use. */
+    identityGrid(): HTMLElement {
+      return el(
         'div',
         { class: 'field-grid' },
-        fields.displayName.element,
-        fields.timezone.element,
-        el('div', { class: 'field-pair' }, fields.goalHours.element, fields.goalRemainder.element),
-        el('div', { class: 'field-pair' }, fields.bedtimeStart.element, fields.bedtimeEnd.element),
-        el(
-          'datalist',
-          { id: timezoneListId },
-          ...Intl.supportedValuesOf('timeZone').map((name) => el('option', { value: name })),
-        ),
-      ),
-      playfulMode: el(
-        'label',
-        { class: 'checkbox' },
-        playfulMode,
-        el('span', {}, 'Playful mode: AI jokes and the odd Chief Safety Mare'),
-      ),
+        parts.displayName,
+        parts.timezone,
+        parts.goal,
+        parts.bedtimeWindow,
+      );
+    },
+    /** The goal as typed so far, or `null` while it does not add up. */
+    typedGoalMinutes: () => parseDurationMinutes(goalHours.value, goalMinutes.value),
+    /** Takes a goal picked from a shortcut as the user's own answer. */
+    chooseGoal(totalMinutes: number): void {
+      goalHours.value = String(Math.floor(totalMinutes / 60));
+      goalMinutes.value = String(totalMinutes % 60);
+      edited.add(goalHours).add(goalMinutes);
+      fields.goalHours.setError(null);
     },
     /** Shows the saved profile, overlaid with what the coach heard, in every untouched field. */
     fill(profile: UserProfile, prefill: GoalSetupPrefill = {}): void {

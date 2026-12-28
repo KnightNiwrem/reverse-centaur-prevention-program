@@ -82,14 +82,14 @@ export const SAFETY_NOTICE =
   'Please seek immediate real-world help. This chat cannot contact emergency services for you.';
 
 const emergency = 'Please call your local emergency services now.';
-const crisisLine =
+export const CRISIS_LINE_GUIDANCE =
   'If you are in the US, you can also call or text 988 for crisis support. Elsewhere, contact your local crisis line.';
-const nearby = 'If you can, ask someone you trust to stay with you.';
+export const TRUSTED_PERSON_GUIDANCE = 'If you can, ask someone you trust to stay with you.';
 
 export function safetyGuidance(subtype: CrisisSubtype) {
   return subtype === 'urgent_medical'
     ? `I’m sorry this is happening. ${emergency} Ask someone nearby to help you get urgent medical care.`
-    : `I’m glad you told me. If you might hurt yourself or cannot stay safe, call local emergency services now. ${nearby} ${crisisLine}`;
+    : `I’m glad you told me. If you might hurt yourself or cannot stay safe, call local emergency services now. ${TRUSTED_PERSON_GUIDANCE} ${CRISIS_LINE_GUIDANCE}`;
 }
 
 // Only accept a brief expression of empathy followed by immediate real-world help.

@@ -1,9 +1,10 @@
-import type { NightModePreference } from '../../domain/types.ts';
 import { renderAvatarSvg } from '../avatars.ts';
 import { button, el, setTrustedSvg } from '../dom.ts';
 import { formatScore } from '../format.ts';
 import type { DisplayPreferences, View, ViewModel } from '../view.ts';
 import { createSpectrum } from './spectrum.ts';
+import { createThemeSwitch } from './theme-switch.ts';
+import { urgentHelpButton } from './urgent-help-dialog.ts';
 
 interface TopBarActions {
   toggleSidebar(): void;
@@ -11,17 +12,12 @@ interface TopBarActions {
   changePreferences(change: Partial<DisplayPreferences>): void;
   /** Starts the tour, or goes to it when it is already running. */
   openDemoTour(): void;
+  openUrgentHelp(): void;
 }
 
 export interface TopBar extends View {
   sidebarToggle: HTMLButtonElement;
 }
-
-const THEME_OPTIONS: ReadonlyArray<{ value: NightModePreference; label: string }> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'day', label: 'Day' },
-  { value: 'night', label: 'Night' },
-];
 
 const MENU_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">' +
@@ -53,11 +49,9 @@ export function createTopBar(actions: TopBarActions): TopBar {
     el('span', { class: 'visually-hidden' }, 'View avatar details'),
   );
 
-  const themeInputs = THEME_OPTIONS.map(({ value, label }) => {
-    const input = el('input', { type: 'radio', name: 'theme', value });
-    input.addEventListener('change', () => actions.changePreferences({ nightModeOverride: value }));
-    return { input, option: el('label', { class: 'segment' }, input, el('span', {}, label)) };
-  });
+  const themeSwitch = createThemeSwitch((nightModeOverride) =>
+    actions.changePreferences({ nightModeOverride }),
+  );
 
   const demoLabel = el('span', {});
   const demoSuffix = el('span', { class: 'demo-suffix' });
@@ -79,12 +73,8 @@ export function createTopBar(actions: TopBarActions): TopBar {
       el(
         'div',
         { class: 'top-bar-controls' },
-        el(
-          'fieldset',
-          { class: 'segmented' },
-          el('legend', { class: 'visually-hidden' }, 'Day or night mode'),
-          ...themeInputs.map(({ option }) => option),
-        ),
+        themeSwitch.element,
+        urgentHelpButton(() => actions.openUrgentHelp(), 'button button-quiet urgent-help-button'),
         demo,
       ),
     ),
@@ -117,9 +107,7 @@ export function createTopBar(actions: TopBarActions): TopBar {
       demo.hidden = model.acuteCrisis;
       hairline.element.hidden = model.acuteCrisis;
       sidebarToggle.setAttribute('aria-expanded', String(model.sidebarExpanded));
-      for (const { input } of themeInputs) {
-        input.checked = input.value === model.preferences.nightModeOverride;
-      }
+      themeSwitch.render(model.preferences.nightModeOverride);
       const { demoActive, demoStep } = model.dashboard;
       demoLabel.textContent = 'Demo';
       demoSuffix.textContent = demoActive && demoStep ? ` ${demoStep}/8` : ' tour';

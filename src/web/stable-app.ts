@@ -1,6 +1,15 @@
-/** Puts the app together: the chrome around the panels, redrawing, the clock and the demo tour. */
-import type { DashboardState, DemoStepResponse, SleepReport } from '../domain/types.ts';
+/**
+ * Puts the app together: the first-run gate or the workspace and its chrome, redrawing, the clock
+ * and the demo tour.
+ */
+import type {
+  DashboardState,
+  DemoStepResponse,
+  SleepReport,
+  UserProfile,
+} from '../domain/types.ts';
 import { ApiError, api, type ResetResult } from './api.ts';
+import { createBedtimeReminder } from './bedtime-reminder.ts';
 import { calendarDateIn } from './display-rules.ts';
 import { button, el, runOnce, statusLine } from './dom.ts';
 import { createProfilePanels } from './profile-panels.ts';
@@ -10,10 +19,13 @@ import type { ViewModel } from './view.ts';
 import { createAvatarSheet } from './views/avatar-sheet.ts';
 import { createDemoBar } from './views/demo-bar.ts';
 import { createLullabyOverlay } from './views/lullaby-overlay.ts';
+import { createOnboardingGate } from './views/onboarding-gate.ts';
 import { createSidebar } from './views/sidebar.ts';
 import { createTopBar } from './views/top-bar.ts';
+import { createUrgentHelpDialog } from './views/urgent-help-dialog.ts';
 
 const CLOCK_CHECK_INTERVAL_MS = 60_000;
+const FINAL_DEMO_STEP = 8;
 
 /** Stops the clock and the page-wide listeners. */
 type Dispose = () => void;
@@ -52,8 +64,36 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     };
   }
 
+  /** A first visit gets the gate. The demo and urgent guidance belong to the workspace. */
+  function showsGate({ dashboard, acuteCrisis }: ViewModel): boolean {
+    return (
+      !dashboard.demoActive && dashboard.profile.onboardingStatus === 'pending' && !acuteCrisis
+    );
+  }
+
+  function mountScreen(model: ViewModel): void {
+    const screen = showsGate(model) ? gate.element : shell.element;
+    if (screenSlot.contains(screen)) {
+      return;
+    }
+    if (screen === gate.element) {
+      shell.closeDrawer();
+      avatarSheet.element.close();
+    }
+    // Wherever the user is, an out-of-date page has to be able to say so.
+    screen.prepend(staleBanner);
+    screenSlot.replaceChildren(screen);
+  }
+
+  /** What would make the page look different if only the clock had moved. */
+  function clockState(): string {
+    const { bedtimeStart, bedtimeEnd, override } = store.tonight();
+    return JSON.stringify([store.isNight(), bedtimeStart, bedtimeEnd, override?.id]);
+  }
+
   function render(): void {
     store.reopenInDaylight();
+    renderedClockState = clockState();
     const model = viewModel();
     if (model.acuteCrisis) {
       if (lullaby.active) {
@@ -76,8 +116,13 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     const page = document.documentElement;
     page.dataset.theme = model.nightMode ? 'night' : 'day';
     page.dataset.sweater = model.preferences.festiveSweater && !model.distressed ? 'on' : 'off';
+    // Attached first, so that anything scrolling into view is on the page to do it.
+    mountScreen(model);
     for (const view of [topBar, sidebar, avatarSheet, demoBar, ...panels.views]) {
       view.render(model);
+    }
+    if (showsGate(model)) {
+      gate.render(model, { demoCompleted: reachedFinalDemoStep });
     }
   }
 
@@ -92,6 +137,7 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     pageStatus.clear();
     staleStatus.clear();
     staleBanner.hidden = true;
+    gate.reset();
     panels = createPanels();
     mountPanels();
   }
@@ -111,19 +157,48 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     demoBar.focus();
   }
 
+  function noteDemoProgress(): void {
+    reachedFinalDemoStep ||= store.dashboard.demoStep === FINAL_DEMO_STEP;
+  }
+
   async function onDemoStep(response: DemoStepResponse): Promise<void> {
     // Shown at once: writes are already bound to this beat.
     store.showDemoBeat(response.dashboard);
+    noteDemoProgress();
     shell.goTo('chat');
     panels.playDemoBeat(response);
     await store.loadFullHistory();
   }
 
   async function onDemoExit(restored: DashboardState): Promise<void> {
+    // A reload part-way through the tour only learns the step from the server.
+    noteDemoProgress();
     shell.goTo('chat');
     store.replace(restored);
-    topBar.sidebarToggle.focus();
+    if (showsGate(viewModel())) {
+      gate.focusHeading();
+    } else {
+      topBar.sidebarToggle.focus();
+    }
     await store.loadFullHistory();
+  }
+
+  async function startDemoFromGate(): Promise<void> {
+    await demoBar.start();
+    demoBar.focus();
+  }
+
+  async function skipSetup(): Promise<void> {
+    await store.changeOnboardingStatus('skipped');
+    shell.focusMain();
+  }
+
+  function onSetupSaved(profile: UserProfile): void {
+    if (store.recordProfile(profile)) {
+      render();
+      shell.focusMain();
+      store.refreshInBackground();
+    }
   }
 
   async function onReset({ scope, dashboard }: ResetResult): Promise<void> {
@@ -151,6 +226,20 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     openLullaby: () => lullaby.open(),
     showHighlight: () => panels.showDemoHighlight(store.dashboard.demoStep),
   });
+  const urgentHelp = createUrgentHelpDialog();
+  function openUrgentHelp(): void {
+    // The dialog returns focus to whatever had it, which must still be reachable.
+    shell.closeDrawer();
+    urgentHelp.open();
+  }
+  const gate = createOnboardingGate({
+    changePreferences: store.changePreferences,
+    currentPreferences: store.preferences,
+    openUrgentHelp,
+    startDemo: startDemoFromGate,
+    skip: skipSetup,
+    onSetupSaved,
+  });
   const topBar = createTopBar({
     toggleSidebar: () => shell.toggleSidebar(),
     openAvatarSheet: (trigger) => avatarSheet.open(trigger),
@@ -162,6 +251,7 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
         void startDemoTour();
       }
     },
+    openUrgentHelp,
   });
   const addNote = (report: SleepReport) => panels.editNight(report.localDate, { openNotes: true });
   const sidebar = createSidebar({
@@ -176,6 +266,7 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
       store.changePreferences({ festiveSweater: !store.preferences().festiveSweater }),
     startDemoTour: () => void startDemoTour(),
     addNote,
+    openUrgentHelp,
   });
   const avatarSheet = createAvatarSheet(addNote);
   const privacySlot = el('div', {});
@@ -200,24 +291,30 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
       shell,
       redraw: render,
       openLullaby: () => lullaby.open(),
-      startDemoTour: () => void startDemoTour(),
       onReset,
     });
   let panels = createPanels();
+  const screenSlot = el('div', { class: 'screen' });
+  let reachedFinalDemoStep = false;
+  let renderedClockState = '';
+  const remindIfDue = createBedtimeReminder();
 
   store.bind();
   api.onProfileChanged(showStaleProfile);
-  root.replaceChildren(shell.element);
+  // The help dialog sits outside both screens, so that changing screens never closes it.
+  root.replaceChildren(screenSlot, urgentHelp.element);
   mountPanels();
 
   // A page left open moves into night mode, and on to the next day, by itself.
   const currentDate = () => calendarDateIn(store.dashboard.profile.timezone, new Date());
   let observedDate = currentDate();
   const clock = setInterval(() => {
-    const theme = store.isNight() ? 'night' : 'day';
-    if (theme !== document.documentElement.dataset.theme) {
+    if (clockState() !== renderedClockState) {
       render();
+    } else {
+      panels.refreshBriefing(viewModel());
     }
+    remindIfDue(viewModel(), new Date());
     // Compare with what this browser saw last, so a skewed clock cannot cause endless reloads.
     if (currentDate() !== observedDate) {
       observedDate = currentDate();

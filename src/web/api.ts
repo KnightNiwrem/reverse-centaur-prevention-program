@@ -15,7 +15,10 @@ import type {
   LullabyResult,
   MemoryCreateInput,
   MemoryUpdateInput,
+  OnboardingStatus,
   ProfileUpdateInput,
+  ScheduleOverride,
+  ScheduleOverrideInput,
   SleepCheckInInput,
   SleepCheckInResponse,
   SleepReport,
@@ -59,6 +62,24 @@ interface ProfileContext {
   profileId: string;
   profileRevision: number;
 }
+
+/** When bed is and which nights are adjusted, as the server last worked it out. */
+export type ScheduleState = Pick<
+  DashboardState,
+  | 'tonightOverride'
+  | 'upcomingOverrides'
+  | 'effectiveBedtimeStart'
+  | 'effectiveBedtimeEnd'
+  | 'minutesUntilBedtime'
+>;
+
+const SCHEDULE_FIELDS = [
+  'tonightOverride',
+  'upcomingOverrides',
+  'effectiveBedtimeStart',
+  'effectiveBedtimeEnd',
+  'minutesUntilBedtime',
+] as const;
 
 export interface ResetResult {
   reset: boolean;
@@ -214,6 +235,7 @@ export const api = {
       'coachHistory',
       'demoActive',
       'todayLocalDate',
+      ...SCHEDULE_FIELDS,
     ]);
     if (options.bind !== false) {
       trackDashboard(dashboard);
@@ -250,6 +272,30 @@ export const api = {
       '/api/profile',
       ['profile', 'todayLocalDate'],
       { body: input },
+    ),
+
+  /** Starts a new profile revision, so reload the dashboard before the next write. */
+  setOnboardingStatus: (status: OnboardingStatus) =>
+    request<{ profile: UserProfile; todayLocalDate: string }>(
+      'POST',
+      '/api/profile/onboarding',
+      ['profile', 'todayLocalDate'],
+      { body: { status } },
+    ),
+
+  saveScheduleOverride: (input: ScheduleOverrideInput) =>
+    request<ScheduleState & { override: ScheduleOverride }>(
+      'PUT',
+      '/api/schedule/override',
+      ['override', ...SCHEDULE_FIELDS],
+      { body: input },
+    ),
+
+  deleteScheduleOverride: (localDate: string) =>
+    request<ScheduleState & { deleted: boolean }>(
+      'DELETE',
+      itemPath('/api/schedule/override', localDate),
+      ['deleted', ...SCHEDULE_FIELDS],
     ),
 
   saveCheckIn: (input: SleepCheckInInput) =>

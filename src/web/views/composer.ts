@@ -30,6 +30,8 @@ export interface Composer extends View {
 
 interface Tool {
   label: string;
+  /** A fuller name for the menu, where there is room for it. */
+  menuLabel?: string;
   run(): void;
 }
 
@@ -88,6 +90,11 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     label: 'Log last night',
     run: () => dependencies.openWidget('sleep_checkin'),
   };
+  const adjustTonight: Tool = {
+    label: 'Adjust tonight',
+    menuLabel: 'Adjust tonight’s plan',
+    run: () => dependencies.openWidget('schedule_adjustment'),
+  };
   const sleepGoals: Tool = {
     label: 'Sleep goals',
     run: () => dependencies.openWidget('goal_setup'),
@@ -107,10 +114,14 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
   const lullaby: Tool = { label: 'Operation Lullaby', run: () => dependencies.openLullaby() };
 
   /** At most three shortcuts, and fewer things to do as the night goes on. */
-  const shortcuts = {
-    day: [logNight, parkIdea, research],
-    night: [parkIdea, reading, lullaby],
-  };
+  function shortcuts({ nightMode, reports, dashboard }: ViewModel): Tool[] {
+    if (nightMode) {
+      return [parkIdea, reading, lullaby];
+    }
+    // Once last night is in, tonight is the next thing to think about.
+    const logged = reports.some((report) => report.localDate === dashboard.todayLocalDate);
+    return [logged ? adjustTonight : logNight, parkIdea, research];
+  }
 
   const chips = el('div', { class: 'composer-chips' });
   const chipButtons = new Map<Tool, HTMLButtonElement>();
@@ -118,12 +129,12 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
   const menuPanel = el('div', { class: 'tools-menu-panel' });
   const menu = el('details', { class: 'tools-menu' }, menuSummary, menuPanel);
   const menuButtons = new Map<Tool, HTMLButtonElement>();
-  for (const tool of [logNight, sleepGoals, parkIdea, research, reading, lullaby]) {
+  for (const tool of [logNight, adjustTonight, sleepGoals, parkIdea, research, reading, lullaby]) {
     chipButtons.set(tool, button(tool.label, tool.run, { class: 'chip-button' }));
     menuButtons.set(
       tool,
       button(
-        tool.label,
+        tool.menuLabel ?? tool.label,
         () => {
           // Dialogs opened by a tool return focus to the summary once the menu has closed.
           menuSummary.focus();
@@ -226,7 +237,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
       }
       reconcileChildren(
         chips,
-        shortcuts[nightMode ? 'night' : 'day'].flatMap((tool) => chipButtons.get(tool) ?? []),
+        shortcuts(next).flatMap((tool) => chipButtons.get(tool) ?? []),
       );
       const lullabyItem = menuButtons.get(lullaby);
       if (lullabyItem) {

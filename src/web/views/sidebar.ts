@@ -1,7 +1,9 @@
 import type { SleepReport } from '../../domain/types.ts';
 import { button, el } from '../dom.ts';
+import { formatBedtimeWindow } from '../format.ts';
 import { type Destination, SPACE_TITLES, type View, type ViewModel } from '../view.ts';
 import { createAvatarCard } from './avatar-card.ts';
+import { urgentHelpButton } from './urgent-help-dialog.ts';
 
 interface SidebarActions {
   goTo(destination: Destination, opener: HTMLElement): void;
@@ -11,6 +13,7 @@ interface SidebarActions {
   toggleSweater(): void;
   startDemoTour(): void;
   addNote(report: SleepReport): void;
+  openUrgentHelp(): void;
 }
 
 export interface Sidebar extends View {
@@ -32,7 +35,7 @@ const DESTINATIONS: readonly Destination[] = ['chat', 'inbox', 'history', 'goals
 /** The count or summary beside a saved space. Counts stay hidden at night. */
 function metaFor(
   destination: Destination,
-  { dashboard, reports, nightMode }: ViewModel,
+  { dashboard, reports, nightMode, tonight }: ViewModel,
 ): { text: string; unit: string; pill: boolean } {
   const { profile, ideas } = dashboard;
   if (destination === 'inbox' && !nightMode) {
@@ -47,8 +50,12 @@ function metaFor(
     };
   }
   if (destination === 'goals') {
-    const window = `${profile.bedtimeStart}–${profile.bedtimeEnd}`;
-    return { text: profile.onboarded ? window : 'Not set', unit: '', pill: false };
+    if (tonight.override) {
+      return { text: `Tonight ${tonight.bedtimeStart}`, unit: '', pill: false };
+    }
+    const regular = formatBedtimeWindow(profile.bedtimeStart, profile.bedtimeEnd);
+    const isSet = profile.onboardingStatus === 'completed';
+    return { text: isSet ? regular : 'Not set', unit: '', pill: false };
   }
   return { text: '', unit: '', pill: false };
 }
@@ -97,7 +104,13 @@ export function createSidebar(actions: SidebarActions): Sidebar {
         ...[...items.map((item) => item.button), privacy].map((item) => el('li', {}, item)),
       ),
     ),
-    el('div', { class: 'sidebar-footer' }, sweater, demo),
+    el(
+      'div',
+      { class: 'sidebar-footer' },
+      sweater,
+      demo,
+      urgentHelpButton(() => actions.openUrgentHelp(), 'button button-quiet'),
+    ),
   );
 
   function renderSweater({ preferences, distressed, nightMode }: ViewModel): void {

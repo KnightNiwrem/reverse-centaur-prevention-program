@@ -41,9 +41,9 @@ export function createGoalSetupWidget(dependencies: GoalSetupDependencies): Goal
   const form = el(
     'form',
     { novalidate: true },
-    fields.elements.identity,
+    fields.identityGrid(),
     routineField.element,
-    fields.elements.playfulMode,
+    fields.parts.playfulMode,
     el(
       'div',
       { class: 'actions' },
@@ -90,6 +90,7 @@ export function createGoalSetupWidget(dependencies: GoalSetupDependencies): Goal
       ...values,
       routineNotes: routineField.element.hidden ? profile.routineNotes : routineNotes.value.trim(),
       commonTriggers: profile.commonTriggers,
+      reminderLeadMinutes: profile.reminderLeadMinutes,
       ...dependencies.currentPreferences(),
     };
     void runOnce(submit, status, async () => {

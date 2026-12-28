@@ -2273,7 +2273,7 @@ summary {
   text-overflow: ellipsis;
 }
 
-/* Locked Auto model pill beside the coach provenance line. */
+/* Auto model selector beside the coach provenance line. */
 .model-picker {
   position: relative;
   flex: none;
@@ -2283,8 +2283,8 @@ summary {
 .model-picker-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.65rem;
+  gap: 0.25rem;
+  padding: 0.25rem 0.6rem 0.25rem 0.7rem;
   color: var(--ink-muted);
   font-weight: 600;
   font-size: inherit;
@@ -2303,9 +2303,10 @@ summary {
 }
 
 .model-picker-trigger .icon {
-  width: 0.9em;
-  height: 0.9em;
-  color: var(--accent-edge);
+  width: 0.95em;
+  height: 0.95em;
+  color: var(--ink-muted);
+  transition: transform var(--motion) ease;
 }
 
 .model-picker-trigger:focus-visible {
@@ -2348,13 +2349,14 @@ summary {
   font-size: 0.85rem;
 }
 
-.model-picker-tag {
-  padding: 0.1rem 0.45rem;
-  color: var(--ink-muted);
-  font-weight: 600;
-  font-size: 0.7rem;
-  background: var(--tonal);
-  border-radius: 999px;
+.model-picker-option .icon {
+  width: 1em;
+  height: 1em;
+  color: var(--accent-edge);
+}
+
+.model-picker[open] > .model-picker-trigger .icon {
+  transform: rotate(180deg);
 }
 
 .model-picker-note {

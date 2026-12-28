@@ -89,22 +89,17 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     'summary',
     {
       class: 'model-picker-trigger',
-      'aria-label': 'Coach model: Auto (locked)',
+      'aria-label': 'Coach model: Auto',
       title:
         'Auto mode chooses an OpenAI model for you. Choosing a specific model is planned for the future.',
     },
-    icon('lock'),
     'Model: Auto',
+    icon('chevron'),
   );
   const modelPanel = el(
     'div',
     { class: 'model-picker-panel' },
-    el(
-      'p',
-      { class: 'model-picker-option' },
-      el('strong', {}, 'Auto'),
-      el('span', { class: 'model-picker-tag' }, 'Locked'),
-    ),
+    el('p', { class: 'model-picker-option' }, el('strong', {}, 'Auto'), icon('check')),
     el(
       'p',
       { class: 'model-picker-note' },

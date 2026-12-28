@@ -35,7 +35,8 @@ const ICON_SHAPES = {
     '<path d="M19.5 4.5c-7.5.3-12 4.5-12.5 12.5 8-.4 12.3-4.8 12.5-12.5ZM4.5 19.5 14 10m-5.5 1.5.3 4.2 4.2.3"/>',
   lullaby:
     '<path d="M9.5 17.5V5.5l10-2v11.5"/><circle cx="7" cy="17.5" r="2.5"/><circle cx="17" cy="15" r="2.5"/>',
-  lock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>',
+  chevron: '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
+  check: '<path d="m5.5 12.5 4.2 4.2 8.8-9.2"/>',
 } as const;
 
 export type IconName = keyof typeof ICON_SHAPES;

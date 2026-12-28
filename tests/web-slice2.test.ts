@@ -746,7 +746,7 @@ describe('composer', () => {
     );
   });
 
-  test('the chat UI locks the model label to Auto and hides it during demo or acute crisis', () => {
+  test('the chat UI shows Auto as the sole model choice and hides it during demo or acute crisis', () => {
     const view = composer();
     view.render(
       history([turn('1', { providerModel: 'gpt-6.1-terra' })], { dashboard: openAiReady }),
@@ -757,6 +757,7 @@ describe('composer', () => {
     expect(trigger.textContent).toBe('Model: Auto');
     expect(picker.textContent).toContain('Auto mode chooses an OpenAI model for you');
     expect(picker.textContent).toContain('planned for the future');
+    expect(picker.textContent).not.toContain('Locked');
     expect(view.element.textContent).not.toContain('gpt-6.1-terra');
 
     picker.open = true;

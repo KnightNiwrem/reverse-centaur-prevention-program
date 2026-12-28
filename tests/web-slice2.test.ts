@@ -337,7 +337,7 @@ describe('check-in widget', () => {
 
 describe('avatar card', () => {
   test('keeps the latest feedback and acknowledges a backfilled night separately', () => {
-    const card = createAvatarCard({ idScope: 'test', addNote: () => {} });
+    const card = createAvatarCard({ addNote: () => {} });
     card.render(
       model({
         reports: [night(TODAY)],
@@ -379,6 +379,16 @@ describe('stable chrome', () => {
     expect(toggle.textContent).toBe('Festive sweater');
     sidebar.render(model({ preferences, nightMode: true }));
     expect(toggle.hidden).toBe(true);
+  });
+
+  test('the sweater reaches the portraits, and pauses there on a tough night', () => {
+    const sidebar = createSidebar(sidebarActions);
+    const portrait = () => findAll(sidebar.element, 'img')[0].getAttribute('src');
+    const preferences = { nightModeOverride: 'auto', festiveSweater: true } as const;
+    sidebar.render(model({ preferences }));
+    expect(portrait()).toBe('/art/human-sweater.webp');
+    sidebar.render(model({ preferences, distressed: true }));
+    expect(portrait()).toBe('/art/human.webp');
   });
 
   test('counts waiting ideas and logged nights by day only', () => {
@@ -1077,10 +1087,10 @@ describe('demo showcase bar', () => {
     expect(text()).toContain('Reverse Centaur · 3 a.m.');
     expect(text()).toContain('True Centaur · Well rested');
     expect(
-      findByClass(bar.element, 'comparison-portrait').map(
-        (portrait) => portrait.getAttribute('data-svg')?.match(/data-stage="(\w+)"/)?.[1],
+      findByClass(bar.element, 'comparison-portrait').map((portrait) =>
+        findAll(portrait, 'img')[0].getAttribute('src'),
       ),
-    ).toEqual(['reverse_centaur', 'true_centaur']);
+    ).toEqual(['/art/reverse-centaur.webp', '/art/true-centaur.webp']);
     const pills = findByClass(bar.element, 'step-pill');
     expect(pills).toHaveLength(8);
     expect(pills.map((pill) => pill.getAttribute('aria-current'))[1]).toBe('step');
@@ -1430,7 +1440,7 @@ describe('M3 steward regression guards', () => {
       recommendProfessionalSupport: false,
       stageChanged: true,
     };
-    const card = createAvatarCard({ idScope: 'test', addNote: () => {} });
+    const card = createAvatarCard({ addNote: () => {} });
     card.render(
       model({
         distressed: true,

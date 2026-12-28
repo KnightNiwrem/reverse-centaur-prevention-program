@@ -1,4 +1,5 @@
 import { dirname, join } from 'node:path';
+import { ARTWORK_NAMES, artworkNameFromUrlPath } from './domain/artwork';
 import {
   SleepDatabase,
   profileChanged,
@@ -209,6 +210,19 @@ export function createApp(options: AppOptions = {}) {
     });
   }
 
+  async function artworkFile(name: string) {
+    const file = Bun.file(join(publicDir, 'art', `${name}.webp`));
+    if (!ARTWORK_NAMES.has(name) || !(await file.exists()))
+      return errorResponse(404, 'Artwork not found.');
+    return new Response(file, {
+      headers: {
+        'Content-Type': 'image/webp',
+        'Content-Length': String(file.size),
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+  }
+
   function supportContext(now: Date, profileId: string) {
     const profile = db.getOrCreateProfile(profileId);
     const { avatar, reports } = db.getSleepHistory(profileId);
@@ -414,6 +428,9 @@ export function createApp(options: AppOptions = {}) {
         },
       });
     }
+
+    const artworkName = artworkNameFromUrlPath(path);
+    if (artworkName) return artworkFile(artworkName);
 
     const route = reads[`GET ${path}`];
     return route ? route(now, profileId) : errorResponse(404, 'Route not found.');

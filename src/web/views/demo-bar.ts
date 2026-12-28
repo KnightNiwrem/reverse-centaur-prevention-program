@@ -9,6 +9,7 @@ import { isAcuteCrisis } from '../display-rules.ts';
 import { button, el, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
 import { centaurComparisonFigures } from './centaur-comparison.ts';
+import { icon } from './icons.ts';
 
 const DEMO_STEPS: readonly DemoStepNumber[] = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -54,13 +55,17 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
   );
   const previous = button('Prev', () => goToNeighbor(-1));
   const next = button('Next', () => goToNeighbor(1), { class: 'button button-primary' });
-  const exit = button('Exit demo', () => {
-    void run(async () => {
-      const { dashboard } = await api.exitDemo();
-      latest = null;
-      await dependencies.onExit(dashboard);
-    });
-  });
+  const exit = button(
+    'Exit demo',
+    () => {
+      void run(async () => {
+        const { dashboard } = await api.exitDemo();
+        latest = null;
+        await dependencies.onExit(dashboard);
+      });
+    },
+    { class: 'button button-quiet' },
+  );
   const dismiss = button(
     'Close',
     () => {
@@ -78,7 +83,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     el(
       'div',
       { class: 'demo-nav' },
-      el('p', { class: 'demo-badge' }, 'Simulated Demo Data'),
+      el('p', { class: 'demo-badge' }, icon('demo'), 'Simulated Demo Data'),
       el('div', { class: 'demo-controls' }, previous, next, exit, dismiss),
     ),
     el(
@@ -146,7 +151,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     if (!visible) {
       comparison.replaceChildren();
     } else if (comparison.hidden) {
-      comparison.replaceChildren(...centaurComparisonFigures(model?.nightMode ?? false));
+      comparison.replaceChildren(...centaurComparisonFigures());
     }
     comparison.hidden = !visible;
   }
@@ -167,10 +172,8 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
       (latest.coachResult || latest.researchResult || latest.bedtimeResult)
     ) {
       elements.push(
-        button(
-          step === INBOX_STEP ? 'Open Morning Inbox' : 'Jump to chat',
-          () => dependencies.showHighlight(),
-          { class: 'button button-quiet' },
+        button(step === INBOX_STEP ? 'Open Morning Inbox' : 'Jump to chat', () =>
+          dependencies.showHighlight(),
         ),
       );
     }

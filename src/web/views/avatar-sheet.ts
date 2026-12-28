@@ -2,6 +2,7 @@ import type { SleepReport } from '../../domain/types.ts';
 import { button, el } from '../dom.ts';
 import type { View } from '../view.ts';
 import { createAvatarCard } from './avatar-card.ts';
+import { icon } from './icons.ts';
 
 export interface AvatarSheet extends View {
   element: HTMLDialogElement;
@@ -12,21 +13,19 @@ export interface AvatarSheet extends View {
 export function createAvatarSheet(addNote: (report: SleepReport) => void): AvatarSheet {
   let opener: HTMLElement | null = null;
   const card = createAvatarCard({
-    idScope: 'sheet',
     addNote(report) {
       element.close();
       addNote(report);
     },
   });
+  const closeButton = button('Close', () => element.close(), {
+    class: 'button button-quiet sheet-close',
+  });
+  closeButton.prepend(icon('close'));
   const element = el(
     'dialog',
     { class: 'avatar-sheet', 'aria-label': 'Your avatar' },
-    el(
-      'div',
-      { class: 'sheet-body' },
-      button('Close', () => element.close(), { class: 'button button-quiet sheet-close' }),
-      card.element,
-    ),
+    el('div', { class: 'sheet-body' }, closeButton, card.element),
   );
   // Only the backdrop has the dialog itself as its target.
   element.addEventListener('click', (event) => {

@@ -289,7 +289,7 @@ export function createCheckInWidget(dependencies: CheckInDependencies): CheckInW
     ),
     status.element,
   );
-  const frame = createWidgetFrame('check-in-widget', 'Sleep check-in', form);
+  const frame = createWidgetFrame('check-in-widget', 'log', 'Sleep check-in', form);
 
   let model: ViewModel | null = null;
   const drafts = createCheckInDrafts((localDate) =>

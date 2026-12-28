@@ -434,12 +434,9 @@ describe('coach check-in', () => {
   test('keeps it light at night, names an adjustment and can be dismissed', async () => {
     const workspace = await start({ profile: { nightModeOverride: 'night' } });
     expect(briefing(workspace).textContent).toContain('Wind-down window (23:00). Keep it light.');
-    expect(briefingActions(workspace)).toEqual([
-      'Park a thought',
-      'Bedtime reading',
-      'Operation Lullaby',
-      'Adjust tonight',
-    ]);
+    // Reading and the lullaby stay with the shortcuts under the conversation.
+    expect(briefingActions(workspace)).toEqual(['Park a thought', 'Adjust tonight']);
+    expect(workspace.chips()).toEqual(['Park an idea', 'Bedtime reading', 'Operation Lullaby']);
     await press(briefing(workspace), 'Adjust tonight');
     await press(workspace.one('schedule-widget'), 'Travel');
     type(field(workspace.one('schedule-widget'), 'Adjusted bedtime'), '01:00');

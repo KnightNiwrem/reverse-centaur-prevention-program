@@ -2,6 +2,7 @@
 import { button, el, reconcileChildren, runOnce, statusLine } from '../dom.ts';
 import { formatBedtimeWindow } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
+import { icon, type IconName } from './icons.ts';
 import type { WidgetKind } from './widgets/widget-frame.ts';
 
 /** How long before bedtime the coach starts mentioning it. */
@@ -15,7 +16,6 @@ interface CoachBriefingDependencies {
   /** Puts words in the message field without sending them. */
   draftMessage(message: string): void;
   openWidget(kind: WidgetKind): void;
-  openLullaby(): void;
   openInbox(trigger: HTMLElement): void;
   editAdjustment(localDate: string): void;
   resetAdjustment(localDate: string): Promise<void>;
@@ -28,13 +28,18 @@ type BriefingAction =
   | 'wrapUp'
   | 'park'
   | 'different'
-  | 'reading'
-  | 'lullaby'
   | 'adjust'
   | 'log'
   | 'inbox'
   | 'edit'
   | 'reset';
+
+const PHASE_ICONS: Record<BriefingPhase, IconName> = {
+  approaching: 'schedule',
+  night: 'night',
+  morning: 'day',
+  day: 'history',
+};
 
 interface Briefing {
   phase: BriefingPhase;
@@ -58,7 +63,7 @@ function briefingFor(model: ViewModel): Briefing | null {
     return {
       phase: 'night',
       message: `${opening} Keep it light.`,
-      actions: ['park', 'reading', 'lullaby', 'adjust'],
+      actions: ['park', 'adjust'],
     };
   }
   if (minutesUntilBedtime > 0 && minutesUntilBedtime <= APPROACHING_BEDTIME_MINUTES) {
@@ -107,8 +112,6 @@ export function createCoachBriefing(dependencies: CoachBriefingDependencies): Vi
     wrapUp: action('Wrap up with coach', () => dependencies.draftMessage(WRAP_UP_MESSAGE)),
     park: action('Park a thought', () => dependencies.openWidget('park_idea')),
     different: action('Tonight’s different', () => dependencies.openWidget('schedule_adjustment')),
-    reading: action('Bedtime reading', () => dependencies.openWidget('bedtime_reading')),
-    lullaby: action('Operation Lullaby', () => dependencies.openLullaby()),
     adjust: action('Adjust tonight', () => dependencies.openWidget('schedule_adjustment')),
     log: action('Log last night', () => dependencies.openWidget('sleep_checkin')),
     inbox: action('Morning Inbox', (trigger) => dependencies.openInbox(trigger)),
@@ -126,6 +129,7 @@ export function createCoachBriefing(dependencies: CoachBriefingDependencies): Vi
     }),
   };
 
+  const phaseIcon = el('span', { class: 'briefing-icon' });
   const message = el('p', { class: 'briefing-message' });
   const actionRow = el('div', { class: 'briefing-actions' });
   const dismiss = button(
@@ -140,6 +144,7 @@ export function createCoachBriefing(dependencies: CoachBriefingDependencies): Vi
   const element = el(
     'section',
     { class: 'coach-briefing', 'aria-label': 'Coach check-in', hidden: true },
+    phaseIcon,
     message,
     dismiss,
     actionRow,
@@ -160,7 +165,10 @@ export function createCoachBriefing(dependencies: CoachBriefingDependencies): Vi
       if (!briefing) {
         return;
       }
-      element.dataset.phase = briefing.phase;
+      if (element.dataset.phase !== briefing.phase) {
+        element.dataset.phase = briefing.phase;
+        phaseIcon.replaceChildren(icon(PHASE_ICONS[briefing.phase]));
+      }
       if (message.textContent !== briefing.message) {
         message.textContent = briefing.message;
       }

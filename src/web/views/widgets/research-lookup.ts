@@ -68,7 +68,7 @@ export function createResearchWidget(dependencies: ResearchLookupDependencies): 
     ),
     status.element,
   );
-  const frame = createWidgetFrame('research-widget', 'Sleep research', form);
+  const frame = createWidgetFrame('research-widget', 'research', 'Sleep research', form);
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();

@@ -117,7 +117,7 @@ export function createScheduleAdjustmentWidget(
     ),
     status.element,
   );
-  const frame = createWidgetFrame('schedule-widget', 'Adjust tonight’s plan', form);
+  const frame = createWidgetFrame('schedule-widget', 'schedule', 'Adjust tonight’s plan', form);
 
   function showPressedOccasion(): void {
     for (const [index, chip] of occasionChips.entries()) {

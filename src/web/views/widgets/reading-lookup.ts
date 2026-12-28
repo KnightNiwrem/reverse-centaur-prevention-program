@@ -60,7 +60,7 @@ export function createReadingWidget(dependencies: ReadingLookupDependencies): Re
     ),
     status.element,
   );
-  const frame = createWidgetFrame('reading-widget', 'Bedtime reading', form);
+  const frame = createWidgetFrame('reading-widget', 'reading', 'Bedtime reading', form);
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();

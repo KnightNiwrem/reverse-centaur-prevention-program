@@ -52,7 +52,11 @@ export function createOnboardingGate(dependencies: OnboardingGateDependencies): 
 
   /* Welcome */
 
-  const comparison = el('div', { class: 'comparison gate-comparison' });
+  const comparison = el(
+    'div',
+    { class: 'comparison gate-comparison' },
+    ...centaurComparisonFigures(),
+  );
   const spectrum = createSpectrum('gate-spectrum');
   spectrum.element.setAttribute('aria-hidden', 'true');
   // Everyone starts in the middle.
@@ -96,7 +100,7 @@ export function createOnboardingGate(dependencies: OnboardingGateDependencies): 
     el(
       'div',
       { class: 'gate-pitch' },
-      el('p', { class: 'eyebrow' }, 'Your AI sleep coach'),
+      el('p', { class: 'eyebrow gate-eyebrow' }, 'Your AI sleep coach'),
       headline,
       lede,
       demoHint,
@@ -289,7 +293,6 @@ export function createOnboardingGate(dependencies: OnboardingGateDependencies): 
       return;
     }
     renderedNight = night;
-    comparison.replaceChildren(...centaurComparisonFigures(night));
     headline.textContent = night
       ? 'It’s late. Let’s keep this brief.'
       : 'I’m an AI. Stop using AI and go to sleep.';

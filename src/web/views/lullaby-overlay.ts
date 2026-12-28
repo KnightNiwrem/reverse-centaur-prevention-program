@@ -1,6 +1,7 @@
 import type { LullabyResult } from '../../domain/types.ts';
 import { ApiError, api } from '../api.ts';
 import { button, el, setTrustedSvg } from '../dom.ts';
+import { icon } from './icons.ts';
 
 export const LULLABY_VOLUME = { initial: 0.35, max: 0.6 };
 /** How long the session lasts when there is no audio track to end it sooner. */
@@ -133,6 +134,10 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
 
   function showConsent(): void {
     const title = el('h2', { tabindex: -1 }, 'Operation Lullaby');
+    const playSoftly = button('Play softly', () => void begin(true), {
+      class: 'button button-primary',
+    });
+    playSoftly.prepend(icon('lullaby'));
     showPhase(
       'consent',
       el(
@@ -143,9 +148,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
         el(
           'div',
           { class: 'actions' },
-          button('Play softly', () => void begin(true), {
-            class: 'button button-primary',
-          }),
+          playSoftly,
           button('Quiet text only', () => void begin(false)),
           button('Cancel', close, { class: 'button button-quiet' }),
         ),

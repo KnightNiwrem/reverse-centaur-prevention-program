@@ -1,134 +1,140 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ARTWORK_NAMES } from '../src/domain/artwork.ts';
 import type { AvatarStage } from '../src/domain/types.ts';
-import { renderAvatarSvg, renderMarePortraitSvg } from '../src/web/avatars.ts';
+import {
+  avatarAssetUrl,
+  avatarLabel,
+  chiefSafetyMareAssetUrl,
+  createAvatarArt,
+  createMareArt,
+} from '../src/web/avatars.ts';
+import { fake, findAll, installFakeDom } from './support/fake-dom.ts';
 
-/** Parts that identify each stage's illustration and appear in no other stage. */
-const SIGNATURE_PARTS: Record<AvatarStage, string[]> = {
-  reverse_centaur: ['horse-head', 'crooked-glasses', 'glowing-laptop', 'cold-mug'],
-  horse_headed_apprentice: ['horse-ears', 'emerging-muzzle', 'keyboard', 'plush-pillow'],
-  human: ['tea-mug', 'horseshoe-pin'],
-  centaur_in_training: ['pony-tail', 'outgrown-sneakers', 'sunlit-glow'],
-  true_centaur: ['horse-body', 'brass-reins', 'napping-agent'],
+const ART_DIRECTORY = join(import.meta.dir, '../public/art');
+
+const STAGE_FILES: Record<AvatarStage, { plain: string; sweater: string; label: string }> = {
+  reverse_centaur: {
+    plain: '/art/reverse-centaur.webp',
+    sweater: '/art/reverse-centaur-sweater.webp',
+    label: 'Reverse Centaur',
+  },
+  horse_headed_apprentice: {
+    plain: '/art/horse-headed-apprentice.webp',
+    sweater: '/art/horse-headed-apprentice-sweater.webp',
+    label: 'Horse-Headed Apprentice',
+  },
+  human: { plain: '/art/human.webp', sweater: '/art/human-sweater.webp', label: 'Human' },
+  centaur_in_training: {
+    plain: '/art/centaur-in-training.webp',
+    sweater: '/art/centaur-in-training-sweater.webp',
+    label: 'Centaur in Training',
+  },
+  true_centaur: {
+    plain: '/art/true-centaur.webp',
+    sweater: '/art/true-centaur-sweater.webp',
+    label: 'True Centaur',
+  },
 };
-
-const STAGES = Object.keys(SIGNATURE_PARTS) as AvatarStage[];
-
-const VARIANTS = [
-  { nightMode: false, festiveSweater: false },
-  { nightMode: false, festiveSweater: true },
-  { nightMode: true, festiveSweater: false },
-  { nightMode: true, festiveSweater: true },
-];
-
-const EVERY_AVATAR = STAGES.flatMap((stage) =>
-  VARIANTS.map((options) => ({ stage, options, svg: renderAvatarSvg(stage, options) })),
+const STAGES = Object.keys(STAGE_FILES) as AvatarStage[];
+const EVERY_VARIANT = STAGES.flatMap((stage) =>
+  [false, true].map((festiveSweater) => ({ stage, festiveSweater })),
 );
+const REAL_WORLD_NAMES = /anthropic|claude|openai|gpt|gemini|google|deepmind|askell/i;
 
-const EVERY_ILLUSTRATION = [...EVERY_AVATAR.map(({ svg }) => svg), renderMarePortraitSvg()];
+let restoreDom: () => void;
+beforeAll(() => {
+  restoreDom = installFakeDom();
+});
+afterAll(() => restoreDom());
 
-/** Returns the names of tags left open or closed out of order. */
-function unbalancedTags(svg: string): string[] {
-  const open: string[] = [];
-  const mismatched: string[] = [];
-  for (const [, closing, name, selfClosing] of svg.matchAll(/<(\/?)([a-zA-Z]+)[^<>]*?(\/?)>/g)) {
-    if (closing) {
-      if (open.pop() !== name) {
-        mismatched.push(name);
-      }
-    } else if (!selfClosing) {
-      open.push(name);
-    }
-  }
-  return [...mismatched, ...open];
+/** The `<img>` inside one art frame. */
+function imageIn(frame: unknown) {
+  const [image] = findAll(frame, 'img');
+  return image;
 }
 
-function idsIn(svg: string): string[] {
-  return [...svg.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+/** Every element of an art frame, the frame included. */
+function elementsOf(frame: unknown) {
+  return [fake(frame), ...fake(frame).descendants()];
 }
 
-describe('avatar illustrations', () => {
-  test('every stage and variant is a well-formed, labelled 320 by 320 SVG', () => {
-    for (const { svg } of EVERY_AVATAR) {
-      expect(svg.startsWith('<svg ')).toBe(true);
-      expect(svg).toContain('viewBox="0 0 320 320"');
-      expect(svg).toContain('aria-label="');
-      expect(svg).not.toMatch(/undefined|NaN|\[object/);
-      expect(unbalancedTags(svg)).toEqual([]);
+describe('artwork files', () => {
+  test('public/art holds exactly the eleven illustrations, each a WebP picture', () => {
+    const files = readdirSync(ART_DIRECTORY).sort();
+    expect(ARTWORK_NAMES.size).toBe(11);
+    expect(files).toEqual([...ARTWORK_NAMES].map((name) => `${name}.webp`).sort());
+    for (const file of files) {
+      const header = readFileSync(join(ART_DIRECTORY, file)).toString('latin1', 0, 12);
+      expect(header.slice(0, 4)).toBe('RIFF');
+      expect(header.slice(8, 12)).toBe('WEBP');
     }
   });
 
-  test('each stage shows its own signature parts and none from other stages', () => {
+  test('every stage and sweater choice resolves to its own file', () => {
     for (const stage of STAGES) {
-      const svg = renderAvatarSvg(stage, { nightMode: false, festiveSweater: false });
-      for (const otherStage of STAGES) {
-        for (const part of SIGNATURE_PARTS[otherStage]) {
-          expect(svg.includes(`data-part="${part}"`)).toBe(stage === otherStage);
-        }
-      }
+      expect(avatarAssetUrl(stage, { festiveSweater: false })).toBe(STAGE_FILES[stage].plain);
+      expect(avatarAssetUrl(stage, { festiveSweater: true })).toBe(STAGE_FILES[stage].sweater);
     }
-  });
-
-  test('the festive sweater appears only when switched on', () => {
-    for (const { options, svg } of EVERY_AVATAR) {
-      expect(svg.includes('data-layer="festive-sweater"')).toBe(options.festiveSweater);
-      expect(svg.includes('data-motif="pixel-horse"')).toBe(options.festiveSweater);
-    }
-  });
-
-  test('night mode swaps the meadow for a midnight sky', () => {
-    for (const { options, svg } of EVERY_AVATAR) {
-      expect(svg.includes('data-sky="midnight"')).toBe(options.nightMode);
-      expect(svg.includes('data-sky="meadow"')).toBe(!options.nightMode);
-    }
-  });
-
-  test('night mode softens the sweater', () => {
-    const sweaterOpacity = (nightMode: boolean) => {
-      const svg = renderAvatarSvg('human', { nightMode, festiveSweater: true });
-      return Number(svg.match(/data-layer="festive-sweater" opacity="([^"]+)"/)?.[1]);
-    };
-    expect(sweaterOpacity(true)).toBeLessThan(sweaterOpacity(false));
-  });
-
-  test('differently rendered avatars can share a page without colliding ids', () => {
-    const ids = EVERY_AVATAR.flatMap(({ svg }) => idsIn(svg));
-    expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  test('every gradient and clip reference resolves inside its own SVG', () => {
-    for (const svg of EVERY_ILLUSTRATION) {
-      const ids = new Set(idsIn(svg));
-      for (const [, reference] of svg.matchAll(/url\(#([^)]+)\)/g)) {
-        expect(ids.has(reference)).toBe(true);
-      }
-    }
-  });
-
-  test('no illustration carries scripts, event handlers or style attributes', () => {
-    for (const svg of EVERY_ILLUSTRATION) {
-      expect(svg).not.toMatch(/<script/i);
-      expect(svg).not.toMatch(/\son[a-z]+\s*=/i);
-      // The page's Content-Security-Policy would block inline styles.
-      expect(svg).not.toMatch(/\sstyle\s*=/i);
-    }
+    expect(chiefSafetyMareAssetUrl()).toBe('/art/chief-safety-mare.webp');
   });
 });
 
-describe('Chief Safety Mare portrait', () => {
-  const portrait = renderMarePortraitSvg();
-
-  test('is a well-formed SVG showing spectacles, pinned ears and the policy dossier', () => {
-    expect(portrait.startsWith('<svg ')).toBe(true);
-    expect(unbalancedTags(portrait)).toEqual([]);
-    for (const part of ['stern-spectacles', 'pinned-ears', 'policy-dossier']) {
-      expect(portrait).toContain(`data-part="${part}"`);
-    }
-    for (const word of ['Responsible', 'Horsepower', 'Scaling Policy']) {
-      expect(portrait).toContain(`>${word}</text>`);
+describe('avatar portraits', () => {
+  test('labels name the stage and the sweater, and no real company, product or person', () => {
+    for (const { stage, festiveSweater } of EVERY_VARIANT) {
+      const label = avatarLabel(stage, { festiveSweater });
+      expect(label.startsWith(STAGE_FILES[stage].label)).toBe(true);
+      expect(label.includes('festive sweater')).toBe(festiveSweater);
+      expect(label).not.toMatch(REAL_WORLD_NAMES);
     }
   });
 
-  test('names no real company, product or person', () => {
-    expect(portrait).not.toMatch(/anthropic|claude|openai|gpt|gemini|google|deepmind|askell/i);
+  test('a portrait is one sized, eagerly loaded picture that follows the avatar', () => {
+    const art = createAvatarArt();
+    const image = imageIn(art.element);
+    for (const { stage, festiveSweater } of EVERY_VARIANT) {
+      art.show(stage, { festiveSweater });
+      expect(imageIn(art.element)).toBe(image);
+      expect(image.getAttribute('src')).toBe(avatarAssetUrl(stage, { festiveSweater }));
+      expect(image.getAttribute('alt')).toBe(avatarLabel(stage, { festiveSweater }));
+      expect(fake(art.element).getAttribute('data-stage')).toBe(stage);
+    }
+    expect(image.getAttribute('class')).toBe('avatar-art');
+    expect(image.getAttribute('loading')).toBe('eager');
+    expect(image.getAttribute('decoding')).toBe('async');
+    expect(image.getAttribute('width')).toBe('640');
+    expect(image.getAttribute('height')).toBe('640');
+  });
+
+  test('a decorative portrait is left to the text beside it', () => {
+    const art = createAvatarArt({ decorative: true });
+    art.show('human', { festiveSweater: false });
+    expect(imageIn(art.element).getAttribute('alt')).toBe('');
+  });
+
+  test('the Chief Safety Mare has a labelled picture naming no one real', () => {
+    const image = imageIn(createMareArt());
+    expect(image.getAttribute('src')).toBe('/art/chief-safety-mare.webp');
+    expect(image.getAttribute('alt')).toContain('Chief Safety Mare');
+    expect(image.getAttribute('alt')).not.toMatch(REAL_WORLD_NAMES);
+  });
+
+  test('no portrait carries scripts, event handlers or style attributes', () => {
+    const portraits = EVERY_VARIANT.map(({ stage, festiveSweater }) => {
+      const art = createAvatarArt();
+      art.show(stage, { festiveSweater });
+      return art.element;
+    });
+    for (const frame of [...portraits, createMareArt()]) {
+      for (const element of elementsOf(frame)) {
+        expect(element.tagName).not.toBe('SCRIPT');
+        // The page's Content-Security-Policy would block inline styles and handlers.
+        for (const name of ['style', 'onload', 'onerror', 'onclick']) {
+          expect(element.hasAttribute(name)).toBe(false);
+        }
+      }
+    }
   });
 });

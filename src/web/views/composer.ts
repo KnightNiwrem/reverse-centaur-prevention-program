@@ -8,6 +8,7 @@ import type {
 import { ApiError, api, createClientRequestIds } from '../api.ts';
 import { button, el, reconcileChildren, runOnce, statusLine } from '../dom.ts';
 import type { View, ViewModel } from '../view.ts';
+import { icon, type IconName } from './icons.ts';
 import type { WidgetKind } from './widgets/widget-frame.ts';
 
 /** Shown when a reply or connector does not name its model. */
@@ -29,6 +30,7 @@ export interface Composer extends View {
 }
 
 interface Tool {
+  icon: IconName;
   label: string;
   /** A fuller name for the menu, where there is room for it. */
   menuLabel?: string;
@@ -73,7 +75,12 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     enterkeyhint: 'send',
     'aria-label': 'Message Stablekeeper',
   });
-  const send = el('button', { type: 'submit', class: 'button button-primary' }, 'Send');
+  const send = el(
+    'button',
+    { type: 'submit', class: 'button button-primary send-button' },
+    icon('send'),
+    'Send',
+  );
   const status = statusLine();
   const sourceBadge = el('span', { class: 'badge coach-source' });
   const offlineHint = el(
@@ -87,31 +94,41 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
   let providerDown = false;
 
   const logNight: Tool = {
+    icon: 'log',
     label: 'Log last night',
     run: () => dependencies.openWidget('sleep_checkin'),
   };
   const adjustTonight: Tool = {
+    icon: 'schedule',
     label: 'Adjust tonight',
     menuLabel: 'Adjust tonight’s plan',
     run: () => dependencies.openWidget('schedule_adjustment'),
   };
   const sleepGoals: Tool = {
+    icon: 'goals',
     label: 'Sleep goals',
     run: () => dependencies.openWidget('goal_setup'),
   };
   const parkIdea: Tool = {
+    icon: 'park',
     label: 'Park an idea',
     run: () => dependencies.openWidget('park_idea'),
   };
   const research: Tool = {
+    icon: 'research',
     label: 'Sleep research',
     run: () => dependencies.openWidget('research'),
   };
   const reading: Tool = {
+    icon: 'reading',
     label: 'Bedtime reading',
     run: () => dependencies.openWidget('bedtime_reading'),
   };
-  const lullaby: Tool = { label: 'Operation Lullaby', run: () => dependencies.openLullaby() };
+  const lullaby: Tool = {
+    icon: 'lullaby',
+    label: 'Operation Lullaby',
+    run: () => dependencies.openLullaby(),
+  };
 
   /** At most three shortcuts, and fewer things to do as the night goes on. */
   function shortcuts({ nightMode, reports, dashboard }: ViewModel): Tool[] {
@@ -125,25 +142,26 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
 
   const chips = el('div', { class: 'composer-chips' });
   const chipButtons = new Map<Tool, HTMLButtonElement>();
-  const menuSummary = el('summary', { class: 'button', 'aria-label': 'Tools' }, '+');
+  const menuSummary = el('summary', { class: 'button', 'aria-label': 'Tools' }, icon('plus'));
   const menuPanel = el('div', { class: 'tools-menu-panel' });
   const menu = el('details', { class: 'tools-menu' }, menuSummary, menuPanel);
   const menuButtons = new Map<Tool, HTMLButtonElement>();
   for (const tool of [logNight, adjustTonight, sleepGoals, parkIdea, research, reading, lullaby]) {
-    chipButtons.set(tool, button(tool.label, tool.run, { class: 'chip-button' }));
-    menuButtons.set(
-      tool,
-      button(
-        tool.menuLabel ?? tool.label,
-        () => {
-          // Dialogs opened by a tool return focus to the summary once the menu has closed.
-          menuSummary.focus();
-          menu.open = false;
-          tool.run();
-        },
-        { class: 'button button-quiet' },
-      ),
+    const chip = button(tool.label, tool.run, { class: 'chip-button' });
+    chip.prepend(icon(tool.icon));
+    chipButtons.set(tool, chip);
+    const menuItem = button(
+      tool.menuLabel ?? tool.label,
+      () => {
+        // Dialogs opened by a tool return focus to the summary once the menu has closed.
+        menuSummary.focus();
+        menu.open = false;
+        tool.run();
+      },
+      { class: 'button button-quiet' },
     );
+    menuItem.prepend(icon(tool.icon));
+    menuButtons.set(tool, menuItem);
   }
   menuPanel.append(...menuButtons.values());
   menu.addEventListener('keydown', (event) => {

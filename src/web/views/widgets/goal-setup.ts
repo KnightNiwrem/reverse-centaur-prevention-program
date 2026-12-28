@@ -58,7 +58,7 @@ export function createGoalSetupWidget(dependencies: GoalSetupDependencies): Goal
     ),
     status.element,
   );
-  const frame = createWidgetFrame('goal-widget', 'Sleep goals', form);
+  const frame = createWidgetFrame('goal-widget', 'goals', 'Sleep goals', form);
 
   function show(): void {
     if (!model) {

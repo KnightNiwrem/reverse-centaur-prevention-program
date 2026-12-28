@@ -8,6 +8,7 @@ import {
   TRUSTED_PERSON_GUIDANCE,
 } from '../../domain/safety.ts';
 import { button, el } from '../dom.ts';
+import { icon } from './icons.ts';
 
 export interface UrgentHelpDialog {
   element: HTMLDialogElement;
@@ -15,7 +16,9 @@ export interface UrgentHelpDialog {
 }
 
 export function urgentHelpButton(open: () => void, className: string): HTMLButtonElement {
-  return button('Urgent help', open, { class: className, 'aria-haspopup': 'dialog' });
+  const trigger = button('Urgent help', open, { class: className, 'aria-haspopup': 'dialog' });
+  trigger.prepend(icon('help'));
+  return trigger;
 }
 
 export function createUrgentHelpDialog(): UrgentHelpDialog {

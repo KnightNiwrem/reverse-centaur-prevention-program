@@ -1,6 +1,6 @@
 import type { AvatarStage } from '../../domain/types.ts';
-import { renderAvatarSvg } from '../avatars.ts';
-import { el, setTrustedSvg } from '../dom.ts';
+import { createAvatarArt } from '../avatars.ts';
+import { el } from '../dom.ts';
 
 const COMPARISON: ReadonlyArray<{ stage: AvatarStage; title: string; punchline: string }> = [
   {
@@ -15,18 +15,15 @@ const COMPARISON: ReadonlyArray<{ stage: AvatarStage; title: string; punchline: 
   },
 ];
 
-/**
- * The Reverse and True Centaur portraits side by side, which explain the whole joke. Remove them
- * rather than hiding them: hidden SVG definitions would break avatars that share their ids.
- */
-export function centaurComparisonFigures(nightMode: boolean): HTMLElement[] {
+/** The Reverse and True Centaur portraits side by side, which explain the whole joke. */
+export function centaurComparisonFigures(): HTMLElement[] {
   return COMPARISON.map(({ stage, title, punchline }) => {
-    const portrait = el('div', { class: 'comparison-portrait' });
-    setTrustedSvg(portrait, renderAvatarSvg(stage, { nightMode, festiveSweater: false }));
+    const portrait = createAvatarArt();
+    portrait.show(stage, { festiveSweater: false });
     return el(
       'figure',
       {},
-      portrait,
+      el('div', { class: 'comparison-portrait' }, portrait.element),
       el('figcaption', {}, el('strong', {}, title), el('span', {}, punchline)),
     );
   });

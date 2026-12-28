@@ -1,21 +1,19 @@
 import type { SleepReport } from '../../domain/types.ts';
-import { renderAvatarSvg } from '../avatars.ts';
-import { button, el, setTrustedSvg } from '../dom.ts';
+import { createAvatarArt } from '../avatars.ts';
+import { button, el } from '../dom.ts';
 import { formatLocalDate, formatScore, formatScoreDelta } from '../format.ts';
 import { type NightFeedback, reportFor, type View, type ViewModel } from '../view.ts';
 import { earlierNightNotice, PROFESSIONAL_SUPPORT_NOTE } from './night-notes.ts';
 import { createSpectrum, describeProgress } from './spectrum.ts';
 
 interface AvatarCardOptions {
-  /** Keeps this card's SVG ids apart from those of other portraits on the page. */
-  idScope: string;
   addNote(report: SleepReport): void;
 }
 
 /** The living avatar: portrait, stage, progress and, on request, what last night changed. */
-export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View {
+export function createAvatarCard({ addNote }: AvatarCardOptions): View {
   const owner = el('p', { class: 'eyebrow' });
-  const portrait = el('div', { class: 'avatar-frame' });
+  const portrait = createAvatarArt();
   const stageName = el('h2', { class: 'stage-name' });
   const tagline = el('p', { class: 'stage-tagline' });
   const spectrum = createSpectrum('avatar-spectrum');
@@ -37,7 +35,7 @@ export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View 
     'section',
     { class: 'avatar-card', 'aria-label': 'Your avatar' },
     owner,
-    portrait,
+    el('div', { class: 'avatar-frame' }, portrait.element),
     stageName,
     tagline,
     spectrum.element,
@@ -115,16 +113,11 @@ export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View 
   return {
     element,
     render(model) {
-      const { dashboard, nightMode, preferences, distressed } = model;
+      const { dashboard, preferences, distressed } = model;
       const { avatar, profile } = dashboard;
-      setTrustedSvg(
-        portrait,
-        renderAvatarSvg(avatar.stage, {
-          nightMode,
-          festiveSweater: preferences.festiveSweater && !distressed,
-          idScope,
-        }),
-      );
+      portrait.show(avatar.stage, {
+        festiveSweater: preferences.festiveSweater && !distressed,
+      });
       owner.textContent = profile.displayName ? `${profile.displayName}’s avatar` : 'Your avatar';
       stageName.textContent = avatar.stageLabel;
       tagline.textContent = avatar.stageTagline;

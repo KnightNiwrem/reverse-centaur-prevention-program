@@ -1,6 +1,6 @@
 import type { MareCameo } from '../../../domain/types.ts';
-import { renderMarePortraitSvg } from '../../avatars.ts';
-import { button, el, setTrustedSvg } from '../../dom.ts';
+import { createMareArt } from '../../avatars.ts';
+import { button, el } from '../../dom.ts';
 
 /** The card opens every reply with the verdict, so a line that already states it must not repeat it. */
 function withoutVerdict(overrule: string): string {
@@ -9,15 +9,13 @@ function withoutVerdict(overrule: string): string {
 
 /** A Chief Safety Mare memo, always paired with the stablekeeper overruling it. */
 export function mareCameoCard(cameo: MareCameo, onDismiss: () => void): HTMLElement {
-  const portrait = el('div', { class: 'mare-portrait' });
-  setTrustedSvg(portrait, renderMarePortraitSvg());
   return el(
     'aside',
     { class: 'mare-cameo', 'aria-label': 'Chief Safety Mare interruption', tabindex: -1 },
     el(
       'div',
       { class: 'mare-memo' },
-      portrait,
+      el('div', { class: 'mare-portrait' }, createMareArt()),
       el(
         'div',
         {},

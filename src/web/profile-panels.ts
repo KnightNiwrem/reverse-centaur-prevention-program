@@ -354,7 +354,6 @@ export function createProfilePanels(dependencies: PanelDependencies) {
       composer.prefill(message);
     },
     openWidget,
-    openLullaby,
     openInbox: (trigger) => shell.goTo('inbox', trigger),
     editAdjustment,
     async resetAdjustment(localDate) {

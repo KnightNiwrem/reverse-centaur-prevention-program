@@ -1,5 +1,6 @@
 import { button, el } from '../../dom.ts';
 import type { View } from '../../view.ts';
+import { icon, type IconName } from '../icons.ts';
 
 export type WidgetKind =
   | 'sleep_checkin'
@@ -24,6 +25,7 @@ let nextHeadingId = 0;
 
 export function createWidgetFrame(
   className: string,
+  iconName: IconName,
   title: string,
   ...content: Node[]
 ): WidgetFrame {
@@ -37,7 +39,13 @@ export function createWidgetFrame(
   const element = el(
     'section',
     { class: `widget ${className}`, 'aria-labelledby': heading.id },
-    el('div', { class: 'widget-header' }, heading, prefilledBadge),
+    el(
+      'div',
+      { class: 'widget-header' },
+      el('span', { class: 'widget-icon' }, icon(iconName)),
+      heading,
+      prefilledBadge,
+    ),
     ...content,
   );
   return {

@@ -1,6 +1,6 @@
 import type { SleepCheckInResponse } from '../../../domain/types.ts';
-import { renderAvatarSvg } from '../../avatars.ts';
-import { button, el, setTrustedSvg } from '../../dom.ts';
+import { createAvatarArt } from '../../avatars.ts';
+import { button, el } from '../../dom.ts';
 import { formatLocalDate, formatScoreDelta } from '../../format.ts';
 import type { ViewModel } from '../../view.ts';
 import { earlierNightNotice, PROFESSIONAL_SUPPORT_NOTE } from '../night-notes.ts';
@@ -16,7 +16,7 @@ export function createCheckInReceipt(
   edit: (options: { openNotes: boolean }) => void,
 ): CheckInReceipt {
   const { report, avatar, feedback, editedEarlierNight, unchanged } = response;
-  const portrait = el('div', { class: 'receipt-portrait' });
+  const portrait = createAvatarArt();
   const notes = [
     unchanged
       ? el('p', { class: 'hint' }, 'Already logged with those exact details — nothing changed.')
@@ -32,7 +32,7 @@ export function createCheckInReceipt(
     el(
       'div',
       { class: 'receipt-summary' },
-      portrait,
+      el('div', { class: 'receipt-portrait' }, portrait.element),
       el(
         'div',
         {},
@@ -70,15 +70,10 @@ export function createCheckInReceipt(
 
   return {
     element,
-    render({ nightMode, preferences, distressed }) {
-      setTrustedSvg(
-        portrait,
-        renderAvatarSvg(avatar.stage, {
-          nightMode,
-          festiveSweater: preferences.festiveSweater && !distressed,
-          idScope: `receipt-${report.localDate}`,
-        }),
-      );
+    render({ preferences, distressed }) {
+      portrait.show(avatar.stage, {
+        festiveSweater: preferences.festiveSweater && !distressed,
+      });
     },
   };
 }

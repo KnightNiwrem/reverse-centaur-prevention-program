@@ -12,6 +12,6 @@ export function createParkIdeaWidget(dependencies: ParkIdeaDependencies): Inline
     onParked: dependencies.onParked,
     secondaryAction: dismissButton(dependencies.onDismiss),
   });
-  const frame = createWidgetFrame('park-idea-widget', 'Park an idea', form.element);
+  const frame = createWidgetFrame('park-idea-widget', 'park', 'Park an idea', form.element);
   return { element: frame.element, heading: frame.heading, render: () => {} };
 }

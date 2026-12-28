@@ -1,7 +1,8 @@
-import { renderAvatarSvg } from '../avatars.ts';
-import { button, el, setTrustedSvg } from '../dom.ts';
+import { createAvatarArt } from '../avatars.ts';
+import { button, el } from '../dom.ts';
 import { formatScore } from '../format.ts';
 import type { DisplayPreferences, View, ViewModel } from '../view.ts';
+import { icon } from './icons.ts';
 import { createSpectrum } from './spectrum.ts';
 import { createThemeSwitch } from './theme-switch.ts';
 import { urgentHelpButton } from './urgent-help-dialog.ts';
@@ -19,23 +20,16 @@ export interface TopBar extends View {
   sidebarToggle: HTMLButtonElement;
 }
 
-const MENU_ICON_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">' +
-  '<path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
-  '</svg>';
-
 /** One slim row, plus a hairline on phones that keeps the avatar's progress in view. */
 export function createTopBar(actions: TopBarActions): TopBar {
-  const menuIcon = el('span', { class: 'menu-icon' });
-  setTrustedSvg(menuIcon, MENU_ICON_SVG);
   const sidebarToggle = button('', () => actions.toggleSidebar(), {
     class: 'button button-quiet sidebar-toggle',
     'aria-controls': 'stable-sidebar',
     'aria-expanded': 'false',
   });
-  sidebarToggle.append(menuIcon, el('span', { class: 'toggle-label' }, 'Menu'));
+  sidebarToggle.append(icon('menu'), el('span', { class: 'toggle-label' }, 'Menu'));
 
-  const portrait = el('span', { class: 'pill-portrait' });
+  const portrait = createAvatarArt({ decorative: true });
   const pillStage = el('span', { class: 'pill-stage' });
   const pillScore = el('span', { class: 'pill-score' });
   const pill = button('', (trigger) => actions.openAvatarSheet(trigger), {
@@ -44,7 +38,7 @@ export function createTopBar(actions: TopBarActions): TopBar {
     'aria-expanded': 'false',
   });
   pill.append(
-    portrait,
+    el('span', { class: 'pill-portrait' }, portrait.element),
     el('span', { class: 'pill-text' }, pillStage, pillScore),
     el('span', { class: 'visually-hidden' }, 'View avatar details'),
   );
@@ -55,8 +49,10 @@ export function createTopBar(actions: TopBarActions): TopBar {
 
   const demoLabel = el('span', {});
   const demoSuffix = el('span', { class: 'demo-suffix' });
-  const demo = button('', () => actions.openDemoTour(), { class: 'button demo-launch' });
-  demo.append(demoLabel, demoSuffix);
+  const demo = button('', () => actions.openDemoTour(), {
+    class: 'button button-quiet demo-launch',
+  });
+  demo.append(icon('demo'), el('span', {}, demoLabel, demoSuffix));
 
   const hairline = createSpectrum('progress-hairline');
   hairline.element.setAttribute('aria-hidden', 'true');
@@ -83,14 +79,9 @@ export function createTopBar(actions: TopBarActions): TopBar {
 
   function renderAvatar({ dashboard, preferences, nightMode, distressed }: ViewModel): void {
     const { avatar } = dashboard;
-    setTrustedSvg(
-      portrait,
-      renderAvatarSvg(avatar.stage, {
-        nightMode,
-        festiveSweater: preferences.festiveSweater && !distressed,
-        idScope: 'pill',
-      }),
-    );
+    portrait.show(avatar.stage, {
+      festiveSweater: preferences.festiveSweater && !distressed,
+    });
     pillStage.textContent = avatar.stageLabel;
     // No numbers to compare at bedtime.
     pillScore.textContent = nightMode ? '' : formatScore(avatar.scoreHundredths);

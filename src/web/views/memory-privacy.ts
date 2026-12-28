@@ -3,6 +3,7 @@ import { api, type ResetResult } from '../api.ts';
 import { button, el, field, runOnce, statusLine } from '../dom.ts';
 import { MEMORY_CATEGORY_LABELS, SOURCE_MODE_LABELS } from '../format.ts';
 import type { View, ViewModel } from '../view.ts';
+import { icon } from './icons.ts';
 
 interface MemoryPrivacyDependencies {
   onChanged(): Promise<void>;
@@ -254,15 +255,12 @@ export function createMemoryPrivacyView(
   const resetExplanation = el('p', {});
   const resetConfirmationLabel = el('span', {});
   const heading = el('h2', { id: 'privacy-heading' }, 'Privacy & Data');
+  const closeButton = button('Close', () => element.close(), { class: 'button button-quiet' });
+  closeButton.prepend(icon('close'));
   const element = el(
     'dialog',
     { class: 'privacy-dialog', 'aria-labelledby': heading.id },
-    el(
-      'div',
-      { class: 'dialog-header' },
-      heading,
-      button('Close', () => element.close(), { class: 'button button-quiet' }),
-    ),
+    el('div', { class: 'dialog-header' }, heading, closeButton),
     el(
       'div',
       { class: 'dialog-body' },

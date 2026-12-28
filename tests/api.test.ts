@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { call, fakeClients, reply, scriptedOpenAi } from './support/fake-clients';
 import { createApp } from '../src/server';
 
@@ -309,6 +312,8 @@ test('HEAD matches each GET status and headers including MP3, missing audio and 
     '/api/coach/history',
     audioUrl,
     '/demo-lullaby.mp3',
+    '/art/true-centaur.webp',
+    '/art/missing.webp',
     '/api/audio/missing',
     '/missing',
   ]) {
@@ -727,11 +732,50 @@ test('dashboard rolls yesterday forward through early wind-down, then drops expi
   });
 });
 
+test('the illustrations are served as cacheable WebP, to GET and HEAD alike', async () => {
+  const { size } = Bun.file(join(import.meta.dir, '../public/art/true-centaur.webp'));
+  for (const method of ['GET', 'HEAD']) {
+    const response = await app.fetch(
+      new Request('http://localhost/art/true-centaur.webp', { method }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(response.headers.get('content-length')).toBe(String(size));
+    expect(response.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect((await response.arrayBuffer()).byteLength).toBe(method === 'GET' ? size : 0);
+  }
+});
+
+test('the art route serves only the known illustrations', async () => {
+  const publicDir = await mkdtemp(join(tmpdir(), 'rcpp-art-'));
+  await mkdir(join(publicDir, 'art'));
+  await Bun.write(join(publicDir, 'art', 'unlisted.webp'), 'not an illustration');
+  await Bun.write(join(publicDir, 'secret.webp'), 'outside the art folder');
+  const isolated = createApp({ dbPath: ':memory:', now, publicDir, ...fakeClients() });
+  try {
+    for (const path of [
+      '/art/unlisted.webp',
+      '/art/true-centaur.webp',
+      '/art/..%2Fsecret.webp',
+      '/art/%2E%2E%2Fsecret.webp',
+      '/art/TRUE-CENTAUR.webp',
+      '/art/true-centaur.png',
+      '/art/',
+    ]) {
+      const response = await isolated.fetch(new Request(`http://localhost${path}`));
+      expect([path, response.status]).toEqual([path, 404]);
+    }
+  } finally {
+    isolated.close();
+    await rm(publicDir, { recursive: true, force: true });
+  }
+});
+
 test('initial HTML boots in night theme so loading never flashes a bright screen at night', async () => {
   const response = await app.fetch(new Request('http://local/'));
   expect(response.status).toBe(200);
   const html = await response.text();
   expect(html).toContain('data-theme="night"');
   expect(html).toContain('name="color-scheme" content="dark light"');
-  expect(html).toContain('name="theme-color" content="#13161e"');
+  expect(html).toContain('name="theme-color" content="#0d1222"');
 });

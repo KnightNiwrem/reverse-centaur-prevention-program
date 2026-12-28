@@ -3,6 +3,7 @@ import { button, el } from '../dom.ts';
 import { formatBedtimeWindow } from '../format.ts';
 import { type Destination, SPACE_TITLES, type View, type ViewModel } from '../view.ts';
 import { createAvatarCard } from './avatar-card.ts';
+import { icon, type IconName } from './icons.ts';
 import { urgentHelpButton } from './urgent-help-dialog.ts';
 
 interface SidebarActions {
@@ -31,6 +32,12 @@ interface NavItem {
 
 const DESTINATION_LABELS: Record<Destination, string> = { chat: 'Chat', ...SPACE_TITLES };
 const DESTINATIONS: readonly Destination[] = ['chat', 'inbox', 'history', 'goals'];
+const DESTINATION_ICONS: Record<Destination, IconName> = {
+  chat: 'chat',
+  inbox: 'inbox',
+  history: 'history',
+  goals: 'goals',
+};
 
 /** The count or summary beside a saved space. Counts stay hidden at night. */
 function metaFor(
@@ -62,10 +69,11 @@ function metaFor(
 
 /** The stable: the avatar, every saved space and the privacy controls, with no model in between. */
 export function createSidebar(actions: SidebarActions): Sidebar {
-  const avatar = createAvatarCard({ idScope: 'sidebar', addNote: actions.addNote });
+  const avatar = createAvatarCard({ addNote: actions.addNote });
   const closeButton = button('Close', () => actions.close(), {
     class: 'button button-quiet drawer-close',
   });
+  closeButton.prepend(icon('close'));
 
   const items: NavItem[] = DESTINATIONS.map((destination) => {
     const meta = el('span', { class: 'nav-meta' });
@@ -75,6 +83,7 @@ export function createSidebar(actions: SidebarActions): Sidebar {
       (trigger) => actions.goTo(destination, trigger),
       { class: 'nav-item', 'data-destination': destination },
     );
+    item.prepend(icon(DESTINATION_ICONS[destination]));
     item.append(meta, metaUnit);
     return { destination, button: item, meta, metaUnit };
   });
@@ -84,11 +93,16 @@ export function createSidebar(actions: SidebarActions): Sidebar {
     'aria-haspopup': 'dialog',
   });
 
-  const sweater = button('Festive sweater', () => actions.toggleSweater(), {
+  privacy.prepend(icon('privacy'));
+
+  const sweaterLabel = el('span', {}, 'Festive sweater');
+  const sweater = button('', () => actions.toggleSweater(), {
     class: 'button button-quiet',
     'aria-pressed': 'false',
   });
+  sweater.append(icon('sweater'), sweaterLabel);
   const demo = button('Demo tour', () => actions.startDemoTour(), { class: 'button button-quiet' });
+  demo.prepend(icon('demo'));
 
   const element = el(
     'aside',
@@ -119,7 +133,7 @@ export function createSidebar(actions: SidebarActions): Sidebar {
     sweater.setAttribute('aria-pressed', String(preferences.festiveSweater));
     // Without a cue, a pressed toggle with no visible sweater looks broken.
     const paused = distressed && preferences.festiveSweater;
-    sweater.textContent = paused ? 'Sweater paused' : 'Festive sweater';
+    sweaterLabel.textContent = paused ? 'Sweater paused' : 'Festive sweater';
     sweater.title = paused ? 'Paused on tough nights. Your preference is saved.' : '';
     sweater.dataset.paused = String(paused);
   }

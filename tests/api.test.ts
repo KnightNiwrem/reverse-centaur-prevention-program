@@ -726,3 +726,12 @@ test('dashboard rolls yesterday forward through early wind-down, then drops expi
     effectiveBedtimeStart: profile.bedtimeStart,
   });
 });
+
+test('initial HTML boots in night theme so loading never flashes a bright screen at night', async () => {
+  const response = await app.fetch(new Request('http://local/'));
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('data-theme="night"');
+  expect(html).toContain('name="color-scheme" content="dark light"');
+  expect(html).toContain('name="theme-color" content="#13161e"');
+});

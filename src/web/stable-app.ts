@@ -116,6 +116,9 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
     const page = document.documentElement;
     page.dataset.theme = model.nightMode ? 'night' : 'day';
     page.dataset.sweater = model.preferences.festiveSweater && !model.distressed ? 'on' : 'off';
+    document
+      .querySelector?.('meta[name="theme-color"]')
+      ?.setAttribute('content', model.nightMode ? '#13161e' : '#f7f2e8');
     // Attached first, so that anything scrolling into view is on the page to do it.
     mountScreen(model);
     for (const view of [topBar, sidebar, avatarSheet, demoBar, ...panels.views]) {

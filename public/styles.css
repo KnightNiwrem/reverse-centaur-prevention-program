@@ -664,6 +664,10 @@ summary {
   text-align: center;
 }
 
+.loading {
+  color: var(--ink-muted);
+}
+
 /* Top bar. The same box size day and night, so nothing jumps between themes. */
 
 .app-header {

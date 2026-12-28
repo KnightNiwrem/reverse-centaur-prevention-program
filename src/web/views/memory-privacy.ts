@@ -49,19 +49,30 @@ function categorySelect(selected: AgentMemory['category']): HTMLSelectElement {
   return select;
 }
 
-function languageModelStatus({
-  configured,
-  model,
-  reasoningEffort,
-  detail,
-}: ConnectorStatusSummary['llm']): string {
+function languageModelStatus({ configured, mode, detail }: ConnectorStatusSummary['llm']): string {
   if (!configured) {
     return `Not connected. ${detail}`;
   }
-  const settings = [model, reasoningEffort && `${reasoningEffort} reasoning effort`]
-    .filter(Boolean)
-    .join(', ');
-  return `OpenAI Responses API${settings ? ` (${settings})` : ''}. ${detail}`;
+  if (mode === 'sprites_gateway') {
+    return 'Connected via OpenAI Sprites connector (Auto mode).';
+  }
+  if (mode === 'direct_api') {
+    return 'Connected via OpenAI API (Auto mode).';
+  }
+  return 'Connected to OpenAI (Auto mode).';
+}
+
+function narrationStatus({ configured, mode, detail }: ConnectorStatusSummary['tts']): string {
+  if (!configured) {
+    return `Not connected. ${detail}`;
+  }
+  if (mode === 'sprites_gateway') {
+    return 'Connected. Speechify via Sprites connector.';
+  }
+  if (mode === 'direct_api') {
+    return 'Connected. Speechify direct API.';
+  }
+  return 'Connected. Speechify narration.';
 }
 
 /** What the agent remembers, where data goes, and how to erase it. */
@@ -313,15 +324,14 @@ export function createMemoryPrivacyView(
       ['Where', privacy.storageLocation],
       ['Sent to Exa', privacy.outboundExaPolicy],
       ['Sent to OpenAI', privacy.outboundLlmPolicy],
+      [
+        'Coach model',
+        'Auto mode chooses an OpenAI model for you. Choosing a specific model is planned for the future.',
+      ],
       ['Fonts', 'This page requests its typefaces from Google Fonts.'],
       ['Exa connection', `${SOURCE_MODE_LABELS[connectors.exa.mode]}. ${connectors.exa.detail}`],
       ['OpenAI connection', demoActive ? unusedInDemo : languageModelStatus(connectors.llm)],
-      [
-        'Narration voice',
-        demoActive
-          ? unusedInDemo
-          : `${connectors.tts.configured ? 'Connected' : 'Not connected'}. ${connectors.tts.detail}`,
-      ],
+      ['Narration voice', demoActive ? unusedInDemo : narrationStatus(connectors.tts)],
     ];
     policies.replaceChildren(
       ...rows.flatMap(([term, description]) => [el('dt', {}, term), el('dd', {}, description)]),

@@ -11,9 +11,6 @@ import type { View, ViewModel } from '../view.ts';
 import { icon, type IconName } from './icons.ts';
 import type { WidgetKind } from './widgets/widget-frame.ts';
 
-/** Shown when a reply or connector does not name its model. */
-const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
-
 interface ComposerDependencies {
   onReply(result: CoachMessageResult): Promise<void>;
   openWidget(kind: WidgetKind): void;
@@ -46,16 +43,16 @@ function provenance(
     if (demoActive) {
       return { label: 'Scripted Demo', mode: 'demo_scripted' };
     }
-    const { configured, model, mode } = connectors.llm;
+    const { configured, mode } = connectors.llm;
     return configured
-      ? { label: `OpenAI Ready · ${model ?? DEFAULT_OPENAI_MODEL}`, mode }
+      ? { label: 'OpenAI Ready', mode }
       : { label: 'OpenAI Unavailable', mode: 'unavailable' };
   }
   switch (latest.sourceMode) {
     case 'sprites_gateway':
     case 'direct_api':
       return latest.providerModel
-        ? { label: `OpenAI · ${latest.providerModel}`, mode: latest.sourceMode }
+        ? { label: 'OpenAI', mode: latest.sourceMode }
         : { label: 'Earlier reply (provider unrecorded)', mode: 'unavailable' };
     case 'demo_scripted':
       return { label: 'Scripted Demo', mode: 'demo_scripted' };
@@ -88,6 +85,41 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     { class: 'offline-hint', hidden: true },
     'Check-ins, Inbox, and Lullaby still work.',
   );
+  const modelTrigger = el(
+    'summary',
+    {
+      class: 'model-picker-trigger',
+      'aria-label': 'Coach model: Auto (locked)',
+      title:
+        'Auto mode chooses an OpenAI model for you. Choosing a specific model is planned for the future.',
+    },
+    icon('lock'),
+    'Model: Auto',
+  );
+  const modelPanel = el(
+    'div',
+    { class: 'model-picker-panel' },
+    el(
+      'p',
+      { class: 'model-picker-option' },
+      el('strong', {}, 'Auto'),
+      el('span', { class: 'model-picker-tag' }, 'Locked'),
+    ),
+    el(
+      'p',
+      { class: 'model-picker-note' },
+      'Auto mode chooses an OpenAI model for you. Choosing a specific model is planned for the future.',
+    ),
+  );
+  const modelPicker = el('details', { class: 'model-picker' }, modelTrigger, modelPanel);
+  modelPicker.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && modelPicker.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      modelPicker.open = false;
+      modelTrigger.focus();
+    }
+  });
   const requestIds = createClientRequestIds();
   let model: ViewModel | null = null;
   /** The last send failed because the provider, not the message, was at fault. */
@@ -172,6 +204,16 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
       menuSummary.focus();
     }
   });
+  menu.addEventListener('toggle', () => {
+    if (menu.open) {
+      modelPicker.open = false;
+    }
+  });
+  modelPicker.addEventListener('toggle', () => {
+    if (modelPicker.open) {
+      menu.open = false;
+    }
+  });
 
   const form = el('form', { novalidate: true, class: 'composer-form' }, menu, input, send);
 
@@ -185,7 +227,13 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
       : provenance(latest, model.dashboard);
     sourceBadge.textContent = label;
     sourceBadge.dataset.mode = mode;
-    offlineHint.hidden = !providerDown || model.acuteCrisis;
+    const showOfflineHint = providerDown && !model.acuteCrisis;
+    offlineHint.hidden = !showOfflineHint;
+    const hideModelPicker = model.acuteCrisis || model.dashboard.demoActive || showOfflineHint;
+    modelPicker.hidden = hideModelPicker;
+    if (hideModelPicker) {
+      modelPicker.open = false;
+    }
   }
 
   function sendMessage(message: string): void {
@@ -238,7 +286,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     { class: 'chat-dock' },
     chips,
     form,
-    el('p', { class: 'composer-meta' }, sourceBadge, offlineHint),
+    el('div', { class: 'composer-meta' }, sourceBadge, offlineHint, modelPicker),
     status.element,
   );
 
@@ -278,6 +326,9 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     closeToolsMenu(target) {
       if (!target || !menu.contains(target)) {
         menu.open = false;
+      }
+      if (!target || !modelPicker.contains(target)) {
+        modelPicker.open = false;
       }
     },
     focusTools() {

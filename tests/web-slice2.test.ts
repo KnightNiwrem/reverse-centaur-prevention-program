@@ -729,21 +729,45 @@ describe('composer', () => {
     },
   } as unknown as Partial<DashboardState>;
 
-  test('the badge names who wrote the latest reply, not merely what is configured', () => {
+  test('the badge names who wrote the latest reply without exposing the underlying model', () => {
     expect(badge([turn('1', { sourceMode: 'direct_api', providerModel: 'gpt-next' })])).toBe(
-      'OpenAI · gpt-next',
+      'OpenAI',
     );
     expect(badge([turn('1', { providerModel: null })])).toBe('Earlier reply (provider unrecorded)');
     expect(badge([turn('1', { sourceMode: 'demo_scripted' })], openAiReady)).toBe('Scripted Demo');
     expect(badge([turn('1', { sourceMode: 'deterministic_safety' })], openAiReady)).toBe(
       'Safety Guidance (Offline)',
     );
-    expect(badge([], openAiReady)).toBe('OpenAI Ready · gpt-6.1-terra');
+    expect(badge([], openAiReady)).toBe('OpenAI Ready');
     expect(badge([], { ...openAiReady, demoActive: true })).toBe('Scripted Demo');
     expect(badge([])).toBe('OpenAI Unavailable');
     expect(badge([turn('1', { role: 'user', sourceMode: 'user_input' })])).toBe(
       'OpenAI Unavailable',
     );
+  });
+
+  test('the chat UI locks the model label to Auto and hides it during demo or acute crisis', () => {
+    const view = composer();
+    view.render(
+      history([turn('1', { providerModel: 'gpt-6.1-terra' })], { dashboard: openAiReady }),
+    );
+    const [picker] = findByClass(view.element, 'model-picker');
+    const [trigger] = findByClass(view.element, 'model-picker-trigger');
+    expect(picker.hidden).toBe(false);
+    expect(trigger.textContent).toBe('Model: Auto');
+    expect(picker.textContent).toContain('Auto mode chooses an OpenAI model for you');
+    expect(picker.textContent).toContain('planned for the future');
+    expect(view.element.textContent).not.toContain('gpt-6.1-terra');
+
+    picker.open = true;
+    view.closeToolsMenu();
+    expect(picker.open).toBe(false);
+
+    view.render(history([], { dashboard: { ...openAiReady, demoActive: true } }));
+    expect(picker.hidden).toBe(true);
+
+    view.render(history([], { acuteCrisis: true, dashboard: openAiReady }));
+    expect(picker.hidden).toBe(true);
   });
 
   function dock(change: ModelChange = {}) {
@@ -1307,24 +1331,42 @@ describe('memory and privacy dialog', () => {
     expect(text()).not.toContain('Not connected');
   });
 
-  test('outside the demo, it warns that personal data goes, and reports connectors truthfully', () => {
+  test('outside the demo, it warns that personal data goes, and reports connectors without leaking model IDs', () => {
     const offline = privacyDialog({});
     expect(offline.text()).toContain('Reset personal data');
     expect(findButton(offline.view.element, 'Reset All Personal Data')).toBeDefined();
     expect(offline.text()).toContain('OpenAI connectionNot connected.');
     expect(offline.text()).toContain('Narration voiceNot connected.');
+    expect(offline.text()).toContain(
+      'Coach modelAuto mode chooses an OpenAI model for you. Choosing a specific model is planned for the future.',
+    );
 
     const connected = privacyDialog({
       connectors: {
-        exa: { mode: 'sprites_gateway', detail: '' },
-        llm: { configured: true, model: 'gpt-6.1-terra', reasoningEffort: 'low', detail: '' },
-        tts: { configured: true, detail: '' },
+        exa: { mode: 'sprites_gateway', detail: 'Exa via Sprites connector' },
+        llm: {
+          mode: 'sprites_gateway',
+          configured: true,
+          model: 'gpt-6.1-terra',
+          reasoningEffort: 'low',
+          detail: 'OpenAI via Sprites connector (gpt-6.1-terra)',
+        },
+        tts: {
+          mode: 'sprites_gateway',
+          configured: true,
+          detail: 'Speechify via Sprites connector (simba-3.2, alec)',
+        },
       } as never,
     });
     expect(connected.text()).toContain(
-      'OpenAI Responses API (gpt-6.1-terra, low reasoning effort).',
+      'OpenAI connectionConnected via OpenAI Sprites connector (Auto mode).',
     );
-    expect(connected.text()).toContain('Narration voiceConnected.');
+    expect(connected.text()).toContain(
+      'Narration voiceConnected. Speechify via Sprites connector.',
+    );
+    expect(connected.text()).not.toContain('gpt-6.1-terra');
+    expect(connected.text()).not.toContain('reasoning effort');
+    expect(connected.text()).not.toContain('simba-3.2');
   });
 });
 

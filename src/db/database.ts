@@ -3,21 +3,26 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   isValidLocalDate,
+  isValidScheduleDate,
   isValidTime,
   isValidTimeZone,
   localDate,
   localTime,
 } from '../domain/dates';
 import { replaySleepHistory, type SleepEntry } from '../domain/progression';
-import type {
-  UserProfile,
-  CoachTurn,
-  DemoStepNumber,
-  CapturedIdea,
-  AgentMemory,
-  ProfileUpdateInput,
-  SleepCheckInInput,
-  ExaCitation,
+import {
+  onboardingStatuses,
+  type OnboardingStatus,
+  type UserProfile,
+  type CoachTurn,
+  type DemoStepNumber,
+  type CapturedIdea,
+  type AgentMemory,
+  type ProfileUpdateInput,
+  type ScheduleOverride,
+  type ScheduleOverrideInput,
+  type SleepCheckInInput,
+  type ExaCitation,
 } from '../domain/types';
 
 export class InputError extends Error {
@@ -71,8 +76,13 @@ function time(value: unknown, field: string) {
   return value;
 }
 
-function parseProfile(input: unknown): ProfileUpdateInput {
-  const data = inputObject(input);
+function reminderLeadMinutes(value: unknown) {
+  return [0, 30, 45, 60].find((minutes) => minutes === value);
+}
+
+function parseProfile(
+  data: Record<string, unknown>,
+): Omit<ProfileUpdateInput, 'reminderLeadMinutes'> {
   const timezone = readText(data.timezone, 'timezone', 100);
   if (!isValidTimeZone(timezone)) invalid('timezone');
   if (!Array.isArray(data.commonTriggers) || data.commonTriggers.length > 50)
@@ -92,6 +102,21 @@ function parseProfile(input: unknown): ProfileUpdateInput {
       'day',
       'night',
     ]),
+  };
+}
+
+function parseScheduleOverride(input: unknown, today: string): Required<ScheduleOverrideInput> {
+  const data = inputObject(input);
+  const date = data.localDate === undefined ? today : data.localDate;
+  if (typeof date !== 'string' || !isValidScheduleDate(date, today)) invalid('localDate');
+  return {
+    localDate: date,
+    bedtimeStart: time(data.bedtimeStart, 'bedtimeStart'),
+    bedtimeEnd: time(data.bedtimeEnd, 'bedtimeEnd'),
+    goalMinutes:
+      data.goalMinutes == null ? null : integer(data.goalMinutes, 'goalMinutes', 60, 1440),
+    reason: readText(data.reason, 'reason', 120),
+    note: data.note === undefined ? '' : readText(data.note, 'note', 500, true),
   };
 }
 
@@ -135,6 +160,12 @@ CREATE TABLE IF NOT EXISTS profiles(
  id TEXT PRIMARY KEY, onboarded INTEGER NOT NULL, settings TEXT NOT NULL CHECK(json_valid(settings)),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_overrides(
+ id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+ local_date TEXT NOT NULL, bedtime_start TEXT NOT NULL, bedtime_end TEXT NOT NULL,
+ goal_minutes INTEGER, reason TEXT NOT NULL, note TEXT NOT NULL,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(profile_id,local_date)
+);
 CREATE TABLE IF NOT EXISTS sleep_reports(
  id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
  local_date TEXT NOT NULL, timezone_snapshot TEXT NOT NULL, goal_minutes_snapshot INTEGER NOT NULL,
@@ -176,7 +207,13 @@ CREATE TABLE IF NOT EXISTS demo_sessions(
 );
 `;
 
-const defaults: ProfileUpdateInput = {
+const overrideColumns = `id, profile_id AS profileId, local_date AS localDate,
+  bedtime_start AS bedtimeStart, bedtime_end AS bedtimeEnd, goal_minutes AS goalMinutes,
+  reason, note, created_at AS createdAt, updated_at AS updatedAt`;
+
+const defaults: Required<ProfileUpdateInput> & { onboardingStatus: OnboardingStatus } = {
+  onboardingStatus: 'pending',
+  reminderLeadMinutes: 0,
   displayName: '',
   timezone: 'UTC',
   goalMinutes: 480,
@@ -323,14 +360,21 @@ export class SleepDatabase {
         'SELECT settings,onboarded,created_at AS createdAt,updated_at AS updatedAt FROM profiles WHERE id=?',
       )
       .get(id);
-    if (row)
+    if (row) {
+      const settings = inputObject(JSON.parse(row.settings));
+      const onboardingStatus =
+        onboardingStatuses.find((status) => status === settings.onboardingStatus) ??
+        (row.onboarded ? 'completed' : 'pending');
       return {
-        ...parseProfile(JSON.parse(row.settings)),
+        ...parseProfile(settings),
         id,
-        onboarded: Boolean(row.onboarded),
+        onboardingStatus,
+        onboarded: onboardingStatus === 'completed',
+        reminderLeadMinutes: reminderLeadMinutes(settings.reminderLeadMinutes) ?? 0,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       };
+    }
     const stamp = now.toISOString();
     this.sql.run('INSERT INTO profiles VALUES (?,0,?,?,?)', [
       id,
@@ -353,17 +397,77 @@ export class SleepDatabase {
   }
 
   updateProfile(input: unknown, profileId = 'local') {
-    const settings = parseProfile(input);
+    const data = inputObject(input);
+    const settings = parseProfile(data);
     return this.atomic(() => {
       const now = this.clock();
       const profile = this.profile(now, profileId);
+      const lead =
+        data.reminderLeadMinutes === undefined
+          ? profile.reminderLeadMinutes
+          : (reminderLeadMinutes(data.reminderLeadMinutes) ?? invalid('reminderLeadMinutes'));
       this.sql.run('UPDATE profiles SET settings=?,onboarded=1,updated_at=? WHERE id=?', [
-        JSON.stringify(settings),
+        JSON.stringify({ ...settings, onboardingStatus: 'completed', reminderLeadMinutes: lead }),
         now.toISOString(),
         profile.id,
       ]);
       return this.profile(now, profileId);
     });
+  }
+
+  setOnboardingStatus(status: OnboardingStatus, profileId = 'local'): UserProfile {
+    choice(status, 'status', onboardingStatuses);
+    return this.atomic(() => {
+      const now = this.clock();
+      this.profile(now, profileId);
+      this.sql.run(
+        `UPDATE profiles SET settings=json_set(settings,'$.onboardingStatus',?),
+        onboarded=?,updated_at=? WHERE id=?`,
+        [status, Number(status === 'completed'), now.toISOString(), profileId],
+      );
+      this.bumpRevision(profileId);
+      return this.profile(now, profileId);
+    });
+  }
+
+  listScheduleOverrides(profileId = 'local'): ScheduleOverride[] {
+    return this.sql
+      .query<ScheduleOverride, [string]>(
+        `SELECT ${overrideColumns} FROM schedule_overrides WHERE profile_id=? ORDER BY local_date`,
+      )
+      .all(profileId);
+  }
+
+  upsertScheduleOverride(input: unknown, now: Date, profileId = 'local'): ScheduleOverride {
+    return this.atomic(() => {
+      const profile = this.profile(now, profileId);
+      const entry = parseScheduleOverride(input, localDate(now, profile.timezone));
+      const stamp = now.toISOString();
+      const values = { ...entry, id: crypto.randomUUID(), profileId, stamp };
+      const saved = this.sql
+        .query<ScheduleOverride, typeof values>(
+          `INSERT INTO schedule_overrides (id,profile_id,local_date,bedtime_start,bedtime_end,
+          goal_minutes,reason,note,created_at,updated_at)
+        VALUES ($id,$profileId,$localDate,$bedtimeStart,$bedtimeEnd,$goalMinutes,$reason,$note,$stamp,$stamp)
+        ON CONFLICT(profile_id,local_date) DO UPDATE SET bedtime_start=excluded.bedtime_start,
+          bedtime_end=excluded.bedtime_end,goal_minutes=excluded.goal_minutes,
+          reason=excluded.reason,note=excluded.note,updated_at=excluded.updated_at
+        RETURNING ${overrideColumns}`,
+        )
+        .get(values);
+      if (!saved) throw new Error('Saved schedule override missing');
+      return saved;
+    });
+  }
+
+  deleteScheduleOverride(date: string, profileId = 'local'): boolean {
+    if (!isValidLocalDate(date, '9999-12-31')) invalid('localDate');
+    return (
+      this.sql.run('DELETE FROM schedule_overrides WHERE profile_id=? AND local_date=?', [
+        profileId,
+        date,
+      ]).changes > 0
+    );
   }
 
   // Persist only the inputs. Replay in the writer's transaction and on read so derived
@@ -732,6 +836,10 @@ export class SleepDatabase {
     this.sql.run('DELETE FROM exa_cache WHERE query GLOB ?', [`${profileId}:*`]);
     this.sql.run('DELETE FROM app_meta WHERE key=?', [`${profileId}_closed_at`]);
     // Keep the revision after deletion so reusing a cookie cannot revive stale writes.
+    this.bumpRevision(profileId);
+  }
+
+  private bumpRevision(profileId: string) {
     this.sql.run(
       `INSERT INTO profile_revisions VALUES(?,1)
       ON CONFLICT(profile_id) DO UPDATE SET revision=revision+1`,

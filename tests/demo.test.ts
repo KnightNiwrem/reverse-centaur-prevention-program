@@ -96,7 +96,12 @@ test('every beat is independently replayable, real scores and local rows survive
     expect(beat.dashboard).toMatchObject({
       demoActive: true,
       demoStep: number,
-      profile: { id: profileId, onboarded: true },
+      profile: {
+        id: profileId,
+        onboarded: true,
+        onboardingStatus: 'completed',
+        reminderLeadMinutes: 0,
+      },
     });
     expect(beat.beat).toMatchObject({
       step: number,
@@ -191,6 +196,7 @@ test('every beat is independently replayable, real scores and local rows survive
   try {
     for (const table of [
       'profiles',
+      'schedule_overrides',
       'sleep_reports',
       'captured_ideas',
       'agent_memories',
@@ -210,6 +216,11 @@ test('invalid steps cannot change profiles and resetting during a demo only wipe
   expect(await api('dashboard')).toEqual(original);
   const { dashboard } = await step(4);
   const profileId = dashboard.profile.id;
+  app.db.upsertScheduleOverride(
+    { bedtimeStart: '20:00', bedtimeEnd: '04:00', reason: 'Flight' },
+    now(),
+    profileId,
+  );
   await api('sleep', { durationMinutes: 1, quality: 1, causeCategory: 'other' });
   const reset = await api('privacy/reset', {
     confirm: true,
@@ -220,7 +231,9 @@ test('invalid steps cannot change profiles and resetting during a demo only wipe
     scope: 'demo',
     reset: true,
     dashboard: {
-      profile: { id: profileId, onboarded: false },
+      profile: { id: profileId, onboarded: false, onboardingStatus: 'pending' },
+      tonightOverride: null,
+      upcomingOverrides: [],
       profileRevision: dashboard.profileRevision + 1,
       demoActive: true,
       recentReports: [],
@@ -230,7 +243,30 @@ test('invalid steps cannot change profiles and resetting during a demo only wipe
     },
   });
   expect(await api('dashboard')).toEqual(reset.dashboard);
+  expect(app.db.listScheduleOverrides(profileId)).toEqual([]);
   expect((await api('demo/exit', {})).dashboard).toEqual(original);
+});
+
+test('exiting the tour restores pending onboarding and private adjustments even after demo edits', async () => {
+  const input = { bedtimeStart: '22:30', bedtimeEnd: '05:00', reason: 'Private flight' };
+  app.db.upsertScheduleOverride(input, now());
+  const original = await api('dashboard');
+  expect(original.profile.onboardingStatus).toBe('pending');
+  const { dashboard } = await step(8);
+  expect(dashboard.upcomingOverrides).toEqual([]);
+  const response = await app.fetch(
+    new Request('http://localhost/api/schedule/override', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', cookie, ...binding(dashboard) },
+      body: JSON.stringify({ ...input, reason: 'Demo flight' }),
+    }),
+  );
+  expect(response.status).toBe(200);
+  expect((await response.json()).override.profileId).toBe(dashboard.profile.id);
+  const { profile } = await api('profile/onboarding', { status: 'skipped' });
+  expect(profile).toMatchObject({ id: dashboard.profile.id, onboardingStatus: 'skipped' });
+  expect((await api('demo/exit', {})).dashboard).toEqual(original);
+  expect(app.db.listScheduleOverrides(dashboard.profile.id)).toEqual([]);
 });
 
 function binding(dashboard: DemoStepResponse['dashboard']) {

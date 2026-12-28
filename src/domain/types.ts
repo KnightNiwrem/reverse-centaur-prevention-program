@@ -50,9 +50,14 @@ export type DistressLevel = 'none' | 'elevated_support' | 'acute_crisis';
 
 export type DemoStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
+export const onboardingStatuses = ['pending', 'skipped', 'completed'] as const;
+export type OnboardingStatus = (typeof onboardingStatuses)[number];
+
 export interface UserProfile {
   id: string;
   onboarded: boolean;
+  onboardingStatus: OnboardingStatus;
+  reminderLeadMinutes: number;
   displayName: string;
   timezone: string;
   goalMinutes: number;
@@ -68,6 +73,7 @@ export interface UserProfile {
 }
 
 export interface ProfileUpdateInput {
+  reminderLeadMinutes?: number;
   displayName: string;
   timezone: string;
   goalMinutes: number;
@@ -78,6 +84,28 @@ export interface ProfileUpdateInput {
   playfulMode: boolean;
   festiveSweater: boolean;
   nightModeOverride: NightModePreference;
+}
+
+export interface ScheduleOverride {
+  id: string;
+  profileId: string;
+  localDate: string; // YYYY-MM-DD of the evening in the profile timezone
+  bedtimeStart: string;
+  bedtimeEnd: string;
+  goalMinutes: number | null;
+  reason: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleOverrideInput {
+  localDate?: string;
+  bedtimeStart: string;
+  bedtimeEnd: string;
+  goalMinutes?: number | null;
+  reason: string;
+  note?: string;
 }
 
 export interface SleepReport {
@@ -272,9 +300,19 @@ export interface GoalSetupPrefill {
   routineNotes?: string;
 }
 
+export interface ScheduleAdjustmentPrefill {
+  localDate?: string;
+  bedtimeStart?: string;
+  bedtimeEnd?: string;
+  goalMinutes?: number;
+  reason?: string;
+  note?: string;
+}
+
 export type CoachUiAction =
   | { kind: 'sleep_checkin'; prefill: SleepCheckInPrefill }
-  | { kind: 'goal_setup'; prefill: GoalSetupPrefill };
+  | { kind: 'goal_setup'; prefill: GoalSetupPrefill }
+  | { kind: 'schedule_adjustment'; prefill: ScheduleAdjustmentPrefill };
 
 export interface CoachMessageResult {
   turn: CoachTurn;
@@ -384,6 +422,11 @@ export interface DashboardState {
   demoScenarioLabel: string | null;
   demoStep: DemoStepNumber | null;
   todayLocalDate: string;
+  tonightOverride: ScheduleOverride | null;
+  upcomingOverrides: ScheduleOverride[];
+  effectiveBedtimeStart: string;
+  effectiveBedtimeEnd: string;
+  minutesUntilBedtime: number;
   isBedtimeWindow: boolean;
   isWindDownWindow: boolean;
   latestFeedback: CheckInFeedback | null;

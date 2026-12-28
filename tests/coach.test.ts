@@ -103,6 +103,14 @@ const blankGoal = {
   bedtimeEnd: '',
   routineNotes: '',
 };
+const blankAdjustment = {
+  localDate: '',
+  bedtimeStart: '',
+  bedtimeEnd: '',
+  goalMinutes: '',
+  reason: '',
+  note: '',
+};
 
 test('inline tools require every field as a string and accept blank forms', async () => {
   const requests = script(
@@ -110,13 +118,20 @@ test('inline tools require every field as a string and accept blank forms', asyn
     reply('Review your night.'),
     { output: [call('present_goal_setup', blankGoal)] },
     reply('Choose your goal.'),
+    { output: [call('present_schedule_adjustment', blankAdjustment)] },
+    reply('Choose a temporary schedule.'),
   );
   expect((await coach('Log a night.')).uiAction).toEqual({ kind: 'sleep_checkin', prefill: {} });
   expect((await coach('Set a goal.')).uiAction).toEqual({ kind: 'goal_setup', prefill: {} });
+  expect((await coach('Change tonight only.')).uiAction).toEqual({
+    kind: 'schedule_adjustment',
+    prefill: {},
+  });
   const { tools, instructions }: AgentRequest = JSON.parse(requests[0]);
   for (const [name, fields] of Object.entries({
     present_sleep_checkin: blankCheckIn,
     present_goal_setup: blankGoal,
+    present_schedule_adjustment: blankAdjustment,
   })) {
     expect(instructions).toContain(name);
     const tool = tools.find((item) => item.name === name);
@@ -173,7 +188,124 @@ test('goal setup trims text and accepts clock boundaries without updating the pr
   expect(app.db.getOrCreateProfile()).toEqual(before);
 });
 
+test('a one-off proposal is reviewable, never saves and competes with regular goal setup', async () => {
+  const proposal = {
+    localDate: '2027-01-09',
+    bedtimeStart: '01:30',
+    bedtimeEnd: '08:30',
+    goalMinutes: '420',
+    reason: '  Wedding ',
+    note: ' Take the bus. ',
+  };
+  const requests = script(
+    {
+      output: [
+        call('present_schedule_adjustment', { ...proposal, localDate: '2027-01-10' }, 'utc'),
+      ],
+    },
+    {
+      output: [
+        call('present_schedule_adjustment', proposal),
+        call('present_goal_setup', blankGoal),
+      ],
+    },
+    reply('Please confirm your one-night change.'),
+  );
+  const before = app.db.updateProfile({
+    ...app.db.getOrCreateProfile(),
+    timezone: 'America/Los_Angeles',
+  });
+  const result = await coach(
+    'Wedding in two weeks. Move bedtime to 01:30–08:30 just for that night.',
+  );
+  expect(result.uiAction).toEqual({
+    kind: 'schedule_adjustment',
+    prefill: { ...proposal, goalMinutes: 420, reason: 'Wedding', note: 'Take the bus.' },
+  });
+  const { instructions, input } = JSON.parse(requests[2]);
+  expect(instructions).toContain('without changing their regular weekly goal');
+  expect(instructions).toContain('Only call present_goal_setup');
+  expect(JSON.parse(JSON.parse(requests[1]).input.at(-1).output).error).toContain('localDate');
+  expect(JSON.parse(input.at(-2).output)).toEqual({ form: 'schedule_adjustment', saved: false });
+  expect(JSON.parse(input.at(-1).output).error).toBe('One inline form per turn.');
+  expect(app.db.getOrCreateProfile()).toEqual(before);
+  expect(app.db.listScheduleOverrides()).toEqual([]);
+});
+
+test('adjustment context uses local timing, redacts every copy and limits upcoming nights', async () => {
+  const requests = script(reply('We can plan ahead.'), reply('Time to settle.'));
+  app.db.updateProfile({ ...app.db.getOrCreateProfile(), displayName: 'Pip' });
+  const event = {
+    bedtimeStart: '04:00',
+    bedtimeEnd: '10:00',
+    goalMinutes: 360,
+    reason: 'Wedding with Pip',
+    note: 'Email friend@example.org',
+  };
+  const stale = app.db.upsertScheduleOverride(
+    { ...event, reason: 'Expired' },
+    new Date('2026-12-25T12:00Z'),
+  );
+  for (const localDate of [
+    '2027-01-01',
+    '2026-12-31',
+    '2026-12-30',
+    '2026-12-29',
+    '2026-12-28',
+    '2026-12-27',
+  ])
+    app.db.upsertScheduleOverride({ ...event, localDate }, now());
+  const active = app.db.listScheduleOverrides()[1];
+  const result = await coach('What is my plan?');
+  expect(result.turn.mode).toBe('morning');
+  expect(result.suggestedAction).toBe('none');
+  const context = JSON.parse(JSON.parse(requests[0]).input[0].content);
+  expect(context.profile).toMatchObject({ bedtimeStart: '23:00', goalMinutes: 480 });
+  expect(context.time).toMatchObject({
+    effectiveBedtimeStart: '04:00',
+    effectiveBedtimeEnd: '10:00',
+    minutesUntilBedtime: 106,
+    activeOverrideReason: 'Wedding with [name]',
+    inWindDownWindow: false,
+    isNightContext: false,
+  });
+  expect(context.tonightOverride).toEqual({
+    ...event,
+    localDate: '2026-12-27',
+    reason: 'Wedding with [name]',
+    note: 'Email [private]',
+  });
+  expect(context.upcomingOverrides).toHaveLength(5);
+  expect(context.upcomingOverrides[0]).toEqual(context.tonightOverride);
+  expect(context.upcomingOverrides[4].localDate).toBe('2026-12-31');
+  expect(requests[0]).not.toMatch(/Pip|friend@|Expired|2027-01-01/);
+  for (const id of [stale.id, active.id]) expect(requests[0]).not.toContain(id);
+  app.db.upsertScheduleOverride({ ...event, bedtimeStart: '03:00' }, new Date('2026-12-26T23:00Z'));
+  expect((await coach('How long until bed?')).turn.mode).toBe('wind_down');
+  const rollover = JSON.parse(JSON.parse(requests[1]).input[0].content);
+  expect(rollover.tonightOverride.localDate).toBe('2026-12-26');
+  expect(rollover.time.minutesUntilBedtime).toBe(46);
+});
+
 for (const { name, blank, invalid } of [
+  {
+    name: 'present_schedule_adjustment',
+    blank: blankAdjustment,
+    invalid: [
+      { localDate: '2026-12-26' },
+      { localDate: '2027-01-11' },
+      { localDate: '2026-12-32' },
+      { bedtimeStart: '24:00' },
+      { bedtimeEnd: '7:00' },
+      { goalMinutes: '59' },
+      { goalMinutes: '1441' },
+      { goalMinutes: '90.5' },
+      { goalMinutes: '1e2' },
+      { goalMinutes: 60 },
+      { reason: 'x'.repeat(121) },
+      { note: 'x'.repeat(281) },
+    ],
+  },
   {
     name: 'present_sleep_checkin',
     blank: blankCheckIn,
@@ -498,6 +630,10 @@ test('ordinary sleep difficulty needs compassionate support, never crisis or for
 test('acute mental distress uses isolated tool-free guidance and ordinary turns recover cleanly', async () => {
   const requests = script(reply(safetyGuidance('mental_health_crisis')), reply('Good morning.'));
   app.db.createMemory({ category: 'preference', content: 'unrelated' });
+  app.db.upsertScheduleOverride(
+    { bedtimeStart: '22:00', bedtimeEnd: '07:00', reason: 'Private event' },
+    now(),
+  );
   const before = app.db.getSleepHistory();
   const result = await coach("I can't stay safe. I'm thinking of killing myself.", {
     forceCameo: true,
@@ -513,7 +649,9 @@ test('acute mental distress uses isolated tool-free guidance and ordinary turns 
   expect(result.uiAction).toBeNull();
   expect(result.suggestedAction).toBe('urgent_support');
   expect(JSON.parse(requests[0])).toMatchObject({ tools: [], tool_choice: 'none' });
-  expect(requests[0]).not.toMatch(/unrelated|Stablekeeper|avatar|capture_idea/);
+  expect(requests[0]).not.toMatch(
+    /unrelated|Stablekeeper|avatar|capture_idea|Private event|schedule_adjustment/,
+  );
   expect(app.db.recentlyClosed()).toBeFalse();
   expect(app.db.getSleepHistory()).toEqual(before);
   const next = await coach('A better morning.', { mode: 'morning' });
@@ -576,6 +714,28 @@ test('current medical emergencies get urgent care guidance even on upstream fail
     expect(result.turn.content).not.toMatch(/horse|avatar|diagnosis|lullaby|988/);
   }
   expect(app.db.recentlyClosed()).toBeFalse();
+});
+
+test('acute escalation clears a staged schedule adjustment and removes the tool', async () => {
+  const requests = script(
+    { output: [call('present_schedule_adjustment', { ...blankAdjustment, goalMinutes: '60' })] },
+    {
+      output: [
+        call('present_schedule_adjustment', blankAdjustment, 'competing'),
+        call('flag_acute_distress', { severity: 'urgent_medical', summary: 'Immediate danger' }),
+      ],
+    },
+    reply('Please seek help.'),
+  );
+  const result = await coach('Tonight is different.');
+  expect(JSON.parse(JSON.parse(requests[1]).input.at(-1).output)).toEqual({
+    form: 'schedule_adjustment',
+    saved: false,
+  });
+  expect(result).toMatchObject({ uiAction: null, suggestedAction: 'urgent_support' });
+  expect(JSON.parse(requests[2]).tools).toEqual([]);
+  expect(JSON.parse(JSON.parse(requests[2]).input.at(-1).output).error).toContain('unavailable');
+  expect(app.db.listScheduleOverrides()).toEqual([]);
 });
 
 test('model escalation suppresses pending tools, prior capture, cameo and closure even if generation fails', async () => {

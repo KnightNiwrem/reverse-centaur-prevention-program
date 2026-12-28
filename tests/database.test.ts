@@ -332,3 +332,131 @@ test('an independent reset invalidates a captured revision and a failed commit r
   expect(db.recentlyClosed()).toBeFalse();
   expect(db.listIdeas()).toEqual([]);
 });
+
+test('legacy and invalid optional settings fall back safely while valid JSON status takes precedence', () => {
+  db.getOrCreateProfile();
+  db.close();
+  const sql = new Database(path);
+  sql.exec(`
+    DROP TABLE schedule_overrides;
+    UPDATE profiles SET onboarded=1, settings=json_remove(settings,'$.onboardingStatus','$.reminderLeadMinutes');
+    INSERT INTO profiles SELECT 'invalid',0,json_set(settings,'$.onboardingStatus','done','$.reminderLeadMinutes','45'),
+      created_at, updated_at FROM profiles WHERE id='local';
+    INSERT INTO profiles SELECT 'skipped',1,json_set(settings,'$.onboardingStatus','skipped','$.reminderLeadMinutes',45),
+      created_at, updated_at FROM profiles WHERE id='local';
+  `);
+  sql.close();
+  db = new SleepDatabase(path, () => now);
+  expect(db.listScheduleOverrides()).toEqual([]);
+  expect(db.getOrCreateProfile()).toMatchObject({
+    onboarded: true,
+    onboardingStatus: 'completed',
+    reminderLeadMinutes: 0,
+  });
+  expect(db.getOrCreateProfile('invalid')).toMatchObject({
+    onboarded: false,
+    onboardingStatus: 'pending',
+    reminderLeadMinutes: 0,
+  });
+  expect(db.getOrCreateProfile('skipped')).toMatchObject({
+    onboarded: false,
+    onboardingStatus: 'skipped',
+    reminderLeadMinutes: 45,
+  });
+});
+
+test('onboarding changes invalidate stale bindings, persist the flag and preserve settings', () => {
+  const profile = db.updateProfile({
+    ...db.getOrCreateProfile(),
+    reminderLeadMinutes: 45,
+    displayName: 'Pip',
+  });
+  const binding = db.bindProfile();
+  expect(db.setOnboardingStatus('skipped')).toMatchObject({
+    ...profile,
+    onboardingStatus: 'skipped',
+    onboarded: false,
+  });
+  expect(db.revision()).toBe(binding.profileRevision + 1);
+  expect(() => db.assertCurrent(binding)).toThrow(InputError);
+  db.close();
+  db = new SleepDatabase(path, () => now);
+  const sql = new Database(path);
+  try {
+    for (const status of ['skipped', 'completed', 'pending'] as const) {
+      if (status !== 'skipped') db.setOnboardingStatus(status);
+      expect(db.getOrCreateProfile()).toMatchObject({
+        onboardingStatus: status,
+        onboarded: status === 'completed',
+        reminderLeadMinutes: 45,
+      });
+      expect(sql.query("SELECT onboarded FROM profiles WHERE id='local'").get()).toEqual({
+        onboarded: Number(status === 'completed'),
+      });
+    }
+  } finally {
+    sql.close();
+  }
+});
+
+test('override upserts keep identity, sort by evening and isolate profile resets and deletes', () => {
+  const profile = db.updateProfile({
+    ...db.getOrCreateProfile(),
+    timezone: 'America/New_York',
+    reminderLeadMinutes: 60,
+  });
+  const input = { bedtimeStart: '23:30', bedtimeEnd: '06:00', reason: ' Event ' };
+  const last = db.upsertScheduleOverride(
+    {
+      ...input,
+      localDate: '2027-01-02',
+      goalMinutes: 1440,
+      note: 'x'.repeat(500),
+      reason: 'x'.repeat(120),
+    },
+    now,
+  );
+  const first = db.upsertScheduleOverride(input, now);
+  expect(first).toMatchObject({
+    localDate: '2026-12-19',
+    profileId: 'local',
+    goalMinutes: null,
+    note: '',
+    reason: 'Event',
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  });
+  const later = new Date('2026-12-20T02:00:00Z');
+  const changed = db.upsertScheduleOverride(
+    {
+      ...input,
+      bedtimeEnd: '07:00',
+      goalMinutes: 60,
+      note: ' Quiet ',
+    },
+    later,
+  );
+  expect(changed).toEqual({
+    ...first,
+    bedtimeEnd: '07:00',
+    goalMinutes: 60,
+    note: 'Quiet',
+    updatedAt: later.toISOString(),
+  });
+  const other = db.upsertScheduleOverride({ ...input, localDate: last.localDate }, now, 'other');
+  db.close();
+  db = new SleepDatabase(path, () => now);
+  expect(db.getOrCreateProfile()).toEqual(profile);
+  expect(db.listScheduleOverrides()).toEqual([changed, last]);
+  expect(db.deleteScheduleOverride(first.localDate, 'other')).toBeFalse();
+  expect(db.deleteScheduleOverride(last.localDate)).toBeTrue();
+  expect(db.deleteScheduleOverride(last.localDate)).toBeFalse();
+  expect(db.listScheduleOverrides()).toEqual([changed]);
+  expect(db.resetAllData().profile).toMatchObject({
+    onboardingStatus: 'pending',
+    onboarded: false,
+    reminderLeadMinutes: 0,
+  });
+  expect(db.listScheduleOverrides()).toEqual([]);
+  expect(db.listScheduleOverrides('other')).toEqual([other]);
+});

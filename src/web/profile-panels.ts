@@ -99,6 +99,7 @@ export function createProfilePanels(dependencies: PanelDependencies) {
 
   /** The coach offers an editor. It comes into view without taking focus from the user. */
   function offerWidget(action: CoachUiAction): void {
+    if (action.kind === 'schedule_adjustment') return;
     if (action.kind === 'sleep_checkin') {
       checkIn.open({ prefill: action.prefill });
     } else {

@@ -184,6 +184,7 @@ export class DemoController {
     const beat = beatInfo(step);
     const db = this.db;
     return db.seedDemo(profileId, step, beat.title, () => {
+      // Saving Pip's regular goal completes onboarding only for this demo session.
       db.updateProfile(
         {
           ...db.getOrCreateProfile(profileId),

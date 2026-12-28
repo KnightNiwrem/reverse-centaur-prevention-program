@@ -429,6 +429,9 @@ test('every write rejects stale or incomplete headers before doing work and rese
   expect(snapshot.profileRevision).toBe(1);
   for (const [method, path, body] of [
     ['PUT', 'profile', profile],
+    ['POST', 'profile/onboarding', { status: 'skipped' }],
+    ['PUT', 'schedule/override', { bedtimeStart: '21:00', bedtimeEnd: '04:00', reason: 'Flight' }],
+    ['DELETE', 'schedule/override/2026-12-19', undefined],
     ['POST', 'sleep', coding],
     ['DELETE', 'sleep/2026-12-19', undefined],
     ['POST', 'ideas', idea],
@@ -521,4 +524,205 @@ test('unavailable or failed providers leave manual check-ins, progression and pe
     });
     expect(connectors.tts.configured).toBe(mode !== 'unconfigured');
   }
+});
+
+test('onboarding is independent of reminder opt-in and rejects invalid updates atomically', async () => {
+  const initial = await api('GET', 'dashboard');
+  expect(initial.profile).toMatchObject({
+    onboardingStatus: 'pending',
+    onboarded: false,
+    reminderLeadMinutes: 0,
+  });
+  for (const status of [undefined, null, 'complete', false, 1]) {
+    const result = await api('POST', 'profile/onboarding', { status }, 422);
+    expect(result.error.details.status).toBeTruthy();
+  }
+  for (const reminderLeadMinutes of [null, -1, 15, 30.5, 90, '45', false]) {
+    const result = await api('PUT', 'profile', { ...profile, reminderLeadMinutes }, 422);
+    expect(result.error.details.reminderLeadMinutes).toBeTruthy();
+  }
+  expect(await api('GET', 'dashboard')).toEqual(initial);
+  const skipped = await api('POST', 'profile/onboarding', { status: 'skipped' });
+  expect(skipped).toMatchObject({
+    profile: { onboardingStatus: 'skipped', onboarded: false },
+    todayLocalDate: '2026-12-20',
+  });
+  const stale = await app.fetch(
+    new Request('http://localhost/api/profile/onboarding', {
+      method: 'POST',
+      body: JSON.stringify({ status: 'completed' }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-RCPP-Profile-Id': 'local',
+        'X-RCPP-Profile-Revision': String(initial.profileRevision),
+      },
+    }),
+  );
+  expect(stale.status).toBe(409);
+  expect((await api('GET', 'dashboard')).profile).toEqual(skipped.profile);
+  for (const reminderLeadMinutes of [30, 0, 60, 45]) {
+    const saved = await api('PUT', 'profile', { ...profile, reminderLeadMinutes });
+    expect(saved.profile).toMatchObject({
+      onboardingStatus: 'completed',
+      onboarded: true,
+      reminderLeadMinutes,
+    });
+  }
+  for (const status of ['pending', 'completed', 'skipped']) {
+    expect(await api('POST', 'profile/onboarding', { status })).toMatchObject({
+      profile: {
+        ...profile,
+        onboardingStatus: status,
+        onboarded: status === 'completed',
+        reminderLeadMinutes: 45,
+      },
+      todayLocalDate: '2026-12-19',
+    });
+  }
+  expect((await api('PUT', 'profile', profile)).profile).toMatchObject({
+    onboardingStatus: 'completed',
+    onboarded: true,
+    reminderLeadMinutes: 45,
+  });
+});
+
+const event = { bedtimeStart: '01:30', bedtimeEnd: '08:30', reason: 'Wedding', goalMinutes: 420 };
+const overridePath = 'schedule/override';
+
+test('schedule saves, edits and deletes immediately update timing without changing regular goals', async () => {
+  const regular = (await api('PUT', 'profile', profile)).profile;
+  const baseline = {
+    tonightOverride: null,
+    effectiveBedtimeStart: '22:00',
+    effectiveBedtimeEnd: '07:00',
+    minutesUntilBedtime: 0,
+  };
+  expect(await api('GET', 'dashboard')).toMatchObject({ ...baseline, upcomingOverrides: [] });
+  const future = await api('PUT', overridePath, { ...event, localDate: '2027-01-02' });
+  expect(future).toEqual({
+    ...baseline,
+    override: future.override,
+    upcomingOverrides: [future.override],
+  });
+  const saved = await api('PUT', overridePath, event);
+  expect(saved.override).toMatchObject({ ...event, localDate: '2026-12-19', note: '' });
+  const adjusted = {
+    tonightOverride: saved.override,
+    upcomingOverrides: [saved.override, future.override],
+    effectiveBedtimeStart: '01:30',
+    effectiveBedtimeEnd: '08:30',
+    minutesUntilBedtime: 196,
+  };
+  expect(saved).toEqual({ override: saved.override, ...adjusted });
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    ...adjusted,
+    isBedtimeWindow: false,
+    isWindDownWindow: false,
+    profile: regular,
+  });
+  await api('POST', 'ideas', idea);
+  expect(app.db.recentlyClosed()).toBeFalse();
+  const edited = await api('PUT', overridePath, {
+    ...event,
+    bedtimeStart: '23:00',
+    goalMinutes: null,
+  });
+  expect(edited).toMatchObject({
+    override: { id: saved.override.id, goalMinutes: null },
+    minutesUntilBedtime: 46,
+  });
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    tonightOverride: edited.override,
+    isBedtimeWindow: false,
+    isWindDownWindow: true,
+  });
+  expect(await api('DELETE', `${overridePath}/2026-12-19`)).toEqual({
+    deleted: true,
+    ...baseline,
+    upcomingOverrides: [future.override],
+  });
+  await api('DELETE', `${overridePath}/2026-12-19`, undefined, 404);
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    ...baseline,
+    isBedtimeWindow: true,
+    isWindDownWindow: true,
+    profile: regular,
+  });
+});
+
+test('invalid schedule requests return field errors without replacing the saved adjustment', async () => {
+  await api('PUT', 'profile', profile);
+  const saved = await api('PUT', overridePath, event);
+  for (const invalid of [
+    { localDate: null },
+    { localDate: '' },
+    { localDate: '2026-12-18' },
+    { localDate: '2026-12-32' },
+    { localDate: '2027-01-03' },
+    { localDate: '2027-1-1' },
+    { bedtimeStart: undefined },
+    { bedtimeStart: '1:00' },
+    { bedtimeEnd: '24:00' },
+    { bedtimeEnd: 8 },
+    { goalMinutes: 59 },
+    { goalMinutes: 1441 },
+    { goalMinutes: 420.5 },
+    { goalMinutes: '420' },
+    { reason: undefined },
+    { reason: '   ' },
+    { reason: 'x'.repeat(121) },
+    { note: null },
+    { note: 'x'.repeat(501) },
+  ]) {
+    const response = await api('PUT', overridePath, { ...event, ...invalid }, 422);
+    expect(response.error.details[Object.keys(invalid)[0]]).toBeTruthy();
+  }
+  await api('DELETE', `${overridePath}/2026-02-30`, undefined, 422);
+  expect(app.db.listScheduleOverrides()).toEqual([saved.override]);
+});
+
+test('dashboard rolls yesterday forward through early wind-down, then drops expired adjustments', async () => {
+  let instant = now();
+  app.close();
+  app = createApp({ dbPath: ':memory:', now: () => instant, ...fakeClients() });
+  await api('PUT', 'profile', profile);
+  const previous = (await api('PUT', overridePath, event)).override;
+  const current = (
+    await api('PUT', overridePath, {
+      ...event,
+      localDate: '2026-12-20',
+      bedtimeStart: '21:00',
+      bedtimeEnd: '04:00',
+      reason: 'Flight',
+    })
+  ).override;
+  instant = new Date('2026-12-20T08:30Z');
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    todayLocalDate: current.localDate,
+    tonightOverride: previous,
+    upcomingOverrides: [previous, current],
+    minutesUntilBedtime: 60,
+    isBedtimeWindow: false,
+    isWindDownWindow: true,
+  });
+  instant = new Date('2026-12-20T09:30Z');
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    tonightOverride: previous,
+    minutesUntilBedtime: 0,
+    isBedtimeWindow: true,
+  });
+  instant = new Date('2026-12-20T14:00Z');
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    tonightOverride: current,
+    upcomingOverrides: [current],
+    minutesUntilBedtime: 900,
+    isWindDownWindow: false,
+    isBedtimeWindow: false,
+  });
+  instant = new Date('2026-12-21T15:00Z');
+  expect(await api('GET', 'dashboard')).toMatchObject({
+    tonightOverride: null,
+    upcomingOverrides: [],
+    effectiveBedtimeStart: profile.bedtimeStart,
+  });
 });

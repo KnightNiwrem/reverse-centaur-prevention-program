@@ -8,7 +8,12 @@ import {
   type SleepDatabase,
   type ProfileBinding,
 } from '../db/database';
-import { isValidLocalDate, isValidTime, resolveCoachTimeContext } from '../domain/dates';
+import {
+  isValidLocalDate,
+  isValidScheduleDate,
+  isValidTime,
+  resolveCoachSchedule,
+} from '../domain/dates';
 import { selectMareCameo } from '../domain/cameos';
 import {
   classifyDistress,
@@ -27,6 +32,7 @@ import {
   type ExaResearchResult,
   type GoalSetupPrefill,
   type IdeaCreateInput,
+  type ScheduleAdjustmentPrefill,
   sleepCauseCategories,
   type SleepCheckInPrefill,
   type SupportTone,
@@ -37,7 +43,7 @@ import { coachContext, coachInstructions, ProviderError, redactContext } from '.
 
 type Companion = Pick<ExaClient, 'researchSleepObstacle' | 'fetchBedtimeContent'>;
 type Cache = ReturnType<SleepDatabase['stageExaCache']>;
-type TimeContext = ReturnType<typeof resolveCoachTimeContext>;
+type TimeContext = ReturnType<typeof resolveCoachSchedule>['time'];
 
 function parseMessage(input: unknown): CoachMessageInput {
   const data = inputObject(input);
@@ -93,13 +99,25 @@ const tools = [
   ),
   tool(
     'present_goal_setup',
-    'Open an inline sleep-goal setup widget in the chat when the user wants to set or update their sleep target, bedtime window, or routine. Only prefill fields the user explicitly stated; pass empty string "" for unmentioned fields.',
+    'Open an inline sleep-goal setup widget when the user wants to set or update their regular sleep target, bedtime window, or routine. Only prefill fields the user explicitly stated; pass empty string "" for unmentioned fields.',
     {
       displayName: null,
       goalMinutes: null,
       bedtimeStart: null,
       bedtimeEnd: null,
       routineNotes: null,
+    },
+  ),
+  tool(
+    'present_schedule_adjustment',
+    'Open a temporary one-night schedule form for review. Use the evening date (today through 14 days ahead), local HH:MM times, whole goal minutes (60–1440), a reason up to 120 characters and a note up to 280. Pass "" for every unstated field.',
+    {
+      localDate: null,
+      bedtimeStart: null,
+      bedtimeEnd: null,
+      goalMinutes: null,
+      reason: null,
+      note: null,
     },
   ),
   tool(
@@ -128,8 +146,26 @@ const tools = [
   ),
 ];
 
-function isInlineForm(name: string) {
-  return name === 'present_sleep_checkin' || name === 'present_goal_setup';
+const inlineForms = {
+  present_sleep_checkin: (args, today) => ({
+    kind: 'sleep_checkin',
+    prefill: parseSleepCheckInPrefill(args, today),
+  }),
+  present_goal_setup: (args) => ({
+    kind: 'goal_setup',
+    prefill: parseGoalSetupPrefill(args),
+  }),
+  present_schedule_adjustment: (args, today) => ({
+    kind: 'schedule_adjustment',
+    prefill: parseScheduleAdjustmentPrefill(args, today),
+  }),
+} satisfies Record<
+  `present_${CoachUiAction['kind']}`,
+  (args: Record<string, string>, today: string) => CoachUiAction
+>;
+
+function isInlineForm(name: string): name is keyof typeof inlineForms {
+  return Object.hasOwn(inlineForms, name);
 }
 
 function validateArguments(name: string, raw: unknown) {
@@ -149,9 +185,9 @@ function validateArguments(name: string, raw: unknown) {
   return args;
 }
 
-function parseMinutes(value: string, field: 'durationMinutes' | 'goalMinutes') {
+function parseMinutes(value: string, field: 'durationMinutes' | 'goalMinutes', minimum: number) {
   if (!/^\d+$/.test(value)) throw new InputError(`Expected whole minutes for ${field}.`);
-  return integer(Number(value), field, field === 'goalMinutes' ? 1 : 0, 1440);
+  return integer(Number(value), field, minimum, 1440);
 }
 
 function parseSleepCheckInPrefill(
@@ -165,7 +201,7 @@ function parseSleepCheckInPrefill(
     prefill.localDate = args.localDate;
   }
   if (args.durationMinutes)
-    prefill.durationMinutes = parseMinutes(args.durationMinutes, 'durationMinutes');
+    prefill.durationMinutes = parseMinutes(args.durationMinutes, 'durationMinutes', 0);
   if (args.quality) prefill.quality = Number(args.quality);
   if (args.causeCategory)
     prefill.causeCategory = choice(args.causeCategory, 'causeCategory', sleepCauseCategories);
@@ -174,18 +210,41 @@ function parseSleepCheckInPrefill(
   return prefill;
 }
 
-function parseGoalSetupPrefill(args: Record<string, string>): GoalSetupPrefill {
-  const prefill: GoalSetupPrefill = {};
-  const displayName = readText(args.displayName.trim(), 'displayName', 60, true);
-  if (displayName) prefill.displayName = displayName;
-  if (args.goalMinutes) prefill.goalMinutes = parseMinutes(args.goalMinutes, 'goalMinutes');
+function parseBedtimePrefill(args: Record<string, string>, minimumGoalMinutes: number) {
+  const prefill: Pick<GoalSetupPrefill, 'goalMinutes' | 'bedtimeStart' | 'bedtimeEnd'> = {};
+  if (args.goalMinutes)
+    prefill.goalMinutes = parseMinutes(args.goalMinutes, 'goalMinutes', minimumGoalMinutes);
   for (const field of ['bedtimeStart', 'bedtimeEnd'] as const) {
     if (!args[field]) continue;
     if (!isValidTime(args[field])) throw new InputError(`Expected ${field} in HH:MM format.`);
     prefill[field] = args[field];
   }
+  return prefill;
+}
+
+function parseGoalSetupPrefill(args: Record<string, string>): GoalSetupPrefill {
+  const prefill: GoalSetupPrefill = parseBedtimePrefill(args, 1);
+  const displayName = readText(args.displayName.trim(), 'displayName', 60, true);
+  if (displayName) prefill.displayName = displayName;
   const routineNotes = readText(args.routineNotes.trim(), 'routineNotes', 280, true);
   if (routineNotes) prefill.routineNotes = routineNotes;
+  return prefill;
+}
+
+function parseScheduleAdjustmentPrefill(
+  args: Record<string, string>,
+  today: string,
+): ScheduleAdjustmentPrefill {
+  const prefill: ScheduleAdjustmentPrefill = parseBedtimePrefill(args, 60);
+  if (args.localDate) {
+    if (!isValidScheduleDate(args.localDate, today))
+      throw new InputError('Expected localDate from today through 14 days ahead (YYYY-MM-DD).');
+    prefill.localDate = args.localDate;
+  }
+  const reason = readText(args.reason.trim(), 'reason', 120, true);
+  const note = readText(args.note.trim(), 'note', 280, true);
+  if (reason) prefill.reason = reason;
+  if (note) prefill.note = note;
   return prefill;
 }
 
@@ -233,10 +292,7 @@ class TurnActions {
 
   private async run(name: string, args: Record<string, string>) {
     if (isInlineForm(name)) {
-      this.uiAction =
-        name === 'present_sleep_checkin'
-          ? { kind: 'sleep_checkin', prefill: parseSleepCheckInPrefill(args, this.time.localDate) }
-          : { kind: 'goal_setup', prefill: parseGoalSetupPrefill(args) };
+      this.uiAction = inlineForms[name](args, this.time.localDate);
       return { output: { form: this.uiAction.kind, saved: false } };
     }
     switch (name) {
@@ -343,14 +399,19 @@ export class StablekeeperCoach {
     const input = parseMessage(raw);
     const db = this.db;
     const { profileId, profileRevision } = binding;
-    const { profile, avatar, reports, history, ideas, memories } = db.snapshot(binding, () => ({
-      profile: db.getOrCreateProfile(profileId),
-      ...db.getSleepHistory(profileId),
-      history: db.coachHistory(profileId),
-      ideas: db.listIdeas(profileId),
-      memories: db.listMemories(profileId),
-    }));
-    const time = resolveCoachTimeContext(profile, now, input.mode, input.nightMode);
+    const { profile, avatar, reports, history, ideas, memories, overrides } = db.snapshot(
+      binding,
+      () => ({
+        profile: db.getOrCreateProfile(profileId),
+        ...db.getSleepHistory(profileId),
+        history: db.coachHistory(profileId),
+        ideas: db.listIdeas(profileId),
+        memories: db.listMemories(profileId),
+        overrides: db.listScheduleOverrides(profileId),
+      }),
+    );
+    const schedule = resolveCoachSchedule(profile, overrides, now, input.mode, input.nightMode);
+    const { time } = schedule;
     const safety = classifyDistress(input.message, avatar, reports);
     const tone = responseTone(safety, profile.playfulMode);
     const cache = db.stageExaCache(profileId);
@@ -372,7 +433,7 @@ export class StablekeeperCoach {
               history,
               ideas,
               memories,
-              time,
+              ...schedule,
               now,
               safety,
               tone,

@@ -11,7 +11,7 @@ import {
   readText,
 } from './db/database';
 import { buildCheckInFeedback, buildIdeaClosureMessage } from './domain/copy';
-import { localDate, resolveCoachTimeContext } from './domain/dates';
+import { localDate, resolveCoachSchedule } from './domain/dates';
 import { isInvoluntary, hasRecurringInsomnia, replaySleepHistory } from './domain/progression';
 import { DemoController, demoConnectors } from './domain/demo';
 import { ProviderError } from './integrations/coach-policy';
@@ -19,11 +19,13 @@ import { OpenAiClient } from './integrations/openai';
 import { SpeechifyClient } from './integrations/speechify';
 import { StablekeeperCoach } from './integrations/coach';
 import { LullabyService } from './integrations/audio';
-import type {
-  SleepCheckInResponse,
-  ApiErrorResponse,
-  DashboardState,
-  ConnectorStatusSummary,
+import {
+  onboardingStatuses,
+  type UserProfile,
+  type SleepCheckInResponse,
+  type ApiErrorResponse,
+  type DashboardState,
+  type ConnectorStatusSummary,
 } from './domain/types';
 import { ExaClient } from './integrations/exa';
 
@@ -140,6 +142,25 @@ export function createApp(options: AppOptions = {}) {
     return { exa: source, llm, tts, suno: { configured: false, detail: 'Not enabled.' } };
   }
 
+  function scheduleState(profile: UserProfile, now: Date) {
+    const { time, tonightOverride, upcomingOverrides } = resolveCoachSchedule(
+      profile,
+      db.listScheduleOverrides(profile.id),
+      now,
+    );
+    const { effectiveBedtimeStart, effectiveBedtimeEnd, minutesUntilBedtime } = time;
+    return {
+      time,
+      schedule: {
+        tonightOverride,
+        upcomingOverrides,
+        effectiveBedtimeStart,
+        effectiveBedtimeEnd,
+        minutesUntilBedtime,
+      },
+    };
+  }
+
   function dashboard(
     now: Date,
     profileId: string,
@@ -148,7 +169,7 @@ export function createApp(options: AppOptions = {}) {
     const profile = db.getOrCreateProfile(profileId);
     const { reports, avatar } = db.getSleepHistory(profileId);
     const latest = reports[0];
-    const time = resolveCoachTimeContext(profile, now);
+    const { time, schedule } = scheduleState(profile, now);
     return {
       profile,
       profileRevision: db.revision(profileId),
@@ -159,6 +180,7 @@ export function createApp(options: AppOptions = {}) {
       coachHistory: db.coachHistory(profileId),
       connectors,
       ...db.demoState(profileId),
+      ...schedule,
       todayLocalDate: time.localDate,
       isBedtimeWindow: time.inBedtimeWindow,
       isWindDownWindow: time.inWindDownWindow,
@@ -171,7 +193,7 @@ export function createApp(options: AppOptions = {}) {
         outboundExaPolicy:
           'Research and bedtime requests send only general topic keywords and public source URLs to Exa.',
         outboundLlmPolicy:
-          'The demo tour uses scripted examples and pre-recorded audio. Interactive coach messages can send OpenAI your message, sleep settings, local time, recent check-ins, avatar progress, saved memories, open idea titles, recent chat, and relevant research — please leave out personal identifying details. Speechify narration only ever sends fixed lullaby lyrics.',
+          'The demo tour uses scripted examples and pre-recorded audio. Interactive coach messages can send OpenAI your message, sleep settings, schedule adjustments and notes, local time, recent check-ins, avatar progress, saved memories, open idea titles, recent chat, and relevant research — please leave out personal identifying details. Speechify narration only ever sends fixed lullaby lyrics.',
         canResetAllData: true,
       },
     };
@@ -193,7 +215,7 @@ export function createApp(options: AppOptions = {}) {
     const distress =
       avatar.recentPoorInvoluntaryCount >= 2 ||
       (!!reports[0] && isInvoluntary(reports[0].causeCategory));
-    return { profile, distress, night: resolveCoachTimeContext(profile, now).isNightContext };
+    return { profile, distress, night: scheduleState(profile, now).time.isNightContext };
   }
 
   const reads: Record<string, (now: Date, profileId: string) => Response | Promise<Response>> = {
@@ -244,6 +266,16 @@ export function createApp(options: AppOptions = {}) {
     'PUT /api/profile': (data, now, profileId) => {
       const profile = db.updateProfile(data, profileId);
       return json({ profile, todayLocalDate: localDate(now, profile.timezone) });
+    },
+    'POST /api/profile/onboarding': (data, now, profileId) => {
+      const status = choice(data.status, 'status', onboardingStatuses);
+      const profile = db.setOnboardingStatus(status, profileId);
+      return json({ profile, todayLocalDate: localDate(now, profile.timezone) });
+    },
+    'PUT /api/schedule/override': (data, now, profileId) => {
+      const override = db.upsertScheduleOverride(data, now, profileId);
+      const { schedule } = scheduleState(db.getOrCreateProfile(profileId), now);
+      return json({ override, ...schedule });
     },
     'POST /api/sleep': (data, now, profileId) => {
       const result = db.upsertSleepReport(data, now, profileId);
@@ -337,24 +369,31 @@ export function createApp(options: AppOptions = {}) {
     path: string,
     data: Record<string, unknown>,
     profileId: string,
+    now: Date,
   ) {
-    const match = /^\/api\/(sleep|ideas|memories)\/([^/]+)$/.exec(path);
+    const match = /^\/api\/(sleep|ideas|memories|schedule\/override)\/([^/]+)$/.exec(path);
     if (!match) return errorResponse(404, 'Route not found.');
     const [, resource, id] = match;
-    if (method === 'DELETE') {
-      if (resource === 'sleep') return json(db.deleteSleepReport(id, profileId));
-      return json({
-        deleted:
-          resource === 'ideas' ? db.deleteIdea(id, profileId) : db.deleteMemory(id, profileId),
-      });
+    switch (`${method} ${resource}`) {
+      case 'DELETE schedule/override': {
+        if (!db.deleteScheduleOverride(id, profileId))
+          throw new InputError('Schedule override not found.', 404);
+        const { schedule } = scheduleState(db.getOrCreateProfile(profileId), now);
+        return json({ deleted: true, ...schedule });
+      }
+      case 'DELETE sleep':
+        return json(db.deleteSleepReport(id, profileId));
+      case 'DELETE ideas':
+        return json({ deleted: db.deleteIdea(id, profileId) });
+      case 'DELETE memories':
+        return json({ deleted: db.deleteMemory(id, profileId) });
+      case 'PATCH ideas':
+        return json({ idea: db.updateIdea(id, data, profileId) });
+      case 'PATCH memories':
+        return json({ memory: db.updateMemory(id, data, profileId) });
+      default:
+        return errorResponse(404, 'Route not found.');
     }
-    if (method === 'PATCH' && resource !== 'sleep')
-      return json(
-        resource === 'ideas'
-          ? { idea: db.updateIdea(id, data, profileId) }
-          : { memory: db.updateMemory(id, data, profileId) },
-      );
-    return errorResponse(404, 'Route not found.');
   }
 
   async function read(path: string, now: Date, binding: ProfileBinding) {
@@ -463,7 +502,7 @@ export function createApp(options: AppOptions = {}) {
       return queryExa(path, data, now, binding);
     const write = writes[route];
     return db.commit(binding, () =>
-      write ? write(data, now, profileId) : editResource(method, path, data, profileId),
+      write ? write(data, now, profileId) : editResource(method, path, data, profileId, now),
     );
   }
 

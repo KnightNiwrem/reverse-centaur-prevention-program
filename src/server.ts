@@ -137,7 +137,7 @@ export function createApp(options: AppOptions = {}) {
       openai.status(),
       speechify.status(),
     ]);
-    return { exa: source, llm, tts, suno: { configured: false, detail: 'Audio is off.' } };
+    return { exa: source, llm, tts, suno: { configured: false, detail: 'Not enabled.' } };
   }
 
   function dashboard(
@@ -167,11 +167,11 @@ export function createApp(options: AppOptions = {}) {
         : null,
       privacy: {
         storageLocation:
-          'SQLite on this private server. Personal data is shared by everyone with access. Each demo session has separate simulated data.',
+          'Stored on this server in SQLite. Anyone who can open this app shares the same personal data; each demo session has separate simulated data.',
         outboundExaPolicy:
           'Research and bedtime requests send only general topic keywords and public source URLs to Exa.',
         outboundLlmPolicy:
-          'The guided tour uses scripted examples and pre-recorded audio. Interactive coach messages can send OpenAI your message, sleep settings, local time, recent check-ins, avatar progress, editable memories, open idea titles, recent chat and relevant research. Leave out identifying details. Speechify narration uses only fixed fictional verses.',
+          'The demo tour uses scripted examples and pre-recorded audio. Interactive coach messages can send OpenAI your message, sleep settings, local time, recent check-ins, avatar progress, saved memories, open idea titles, recent chat, and relevant research — please leave out personal identifying details. Speechify narration only ever sends fixed lullaby lyrics.',
         canResetAllData: true,
       },
     };

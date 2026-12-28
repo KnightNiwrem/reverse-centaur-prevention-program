@@ -21,7 +21,7 @@ export function mareCameoCard(cameo: MareCameo, onDismiss: () => void): HTMLElem
       el(
         'div',
         {},
-        el('p', { class: 'eyebrow' }, 'Stable Safety Committee · Interim objection'),
+        el('p', { class: 'eyebrow' }, 'Stable Safety Committee · Objection'),
         el('p', { class: 'mare-line' }, `“${cameo.mareLine}”`),
         el('p', { class: 'mare-signature' }, `Chief Safety Mare · ${cameo.dossierLabel}`),
       ),
@@ -32,6 +32,6 @@ export function mareCameoCard(cameo: MareCameo, onDismiss: () => void): HTMLElem
       el('strong', {}, 'Overruled. '),
       withoutVerdict(cameo.stablekeeperOverrule),
     ),
-    button('Back to your pasture', onDismiss, { class: 'button button-quiet' }),
+    button('Dismiss', onDismiss, { class: 'button button-quiet' }),
   );
 }

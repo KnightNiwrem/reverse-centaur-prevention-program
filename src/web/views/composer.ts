@@ -69,7 +69,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     maxlength: 500,
     autocomplete: 'off',
     enterkeyhint: 'send',
-    'aria-label': 'Message the stablekeeper',
+    'aria-label': 'Message Stablekeeper',
   });
   const send = el('button', { type: 'submit', class: 'button button-primary' }, 'Send');
   const status = statusLine();
@@ -77,7 +77,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
   const offlineHint = el(
     'span',
     { class: 'offline-hint', hidden: true },
-    'Check-ins, Morning Inbox, and Lullaby still work offline',
+    'Check-ins, Inbox, and Lullaby still work.',
   );
   const requestIds = createClientRequestIds();
   let model: ViewModel | null = null;
@@ -163,7 +163,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     void runOnce(send, status, async () => {
       providerDown = false;
       renderSource();
-      status.show('The stablekeeper is thinking, briefly…');
+      status.show('Thinking…');
       const nightMode = model?.nightMode ?? false;
       const result = await api
         .sendCoachMessage({
@@ -198,7 +198,7 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
     event.preventDefault();
     const message = input.value.trim();
     if (!message) {
-      status.show('Write a few words first, or pick a shortcut.', 'error');
+      status.show('Type a message first.', 'error');
       return;
     }
     sendMessage(message);
@@ -235,10 +235,10 @@ export function createComposer(dependencies: ComposerDependencies): Composer {
       input.setAttribute(
         'placeholder',
         acuteCrisis
-          ? 'Write a message'
+          ? 'Type a message'
           : nightMode
             ? 'A few words, then bed…'
-            : 'Ask or log last night…',
+            : 'How did you sleep?',
       );
       renderSource();
     },

@@ -33,7 +33,7 @@ export function createReadingWidget(dependencies: ReadingLookupDependencies): Re
   const submit = el(
     'button',
     { type: 'submit', class: 'button button-primary' },
-    'Read me something',
+    'Find a quiet read',
   );
   const status = statusLine();
   /** Bumped on dismissal, so a reading nobody is waiting for stays off the page. */
@@ -42,9 +42,12 @@ export function createReadingWidget(dependencies: ReadingLookupDependencies): Re
   const form = el(
     'form',
     { novalidate: true },
-    field('Something you like (optional)', interest, 'For example: tide pools, old maps, moss.')
-      .element,
-    field('Kind', kind).element,
+    field(
+      'Something you like (optional)',
+      interest,
+      'For example: sea otters, stars, moss, or lighthouses.',
+    ).element,
+    field('What kind?', kind).element,
     el(
       'div',
       { class: 'actions' },
@@ -64,7 +67,7 @@ export function createReadingWidget(dependencies: ReadingLookupDependencies): Re
     const selected = BEDTIME_KINDS.find(({ value }) => value === kind.value);
     const thisSession = session;
     void runOnce(submit, status, async () => {
-      status.show('Fetching something quiet…');
+      status.show('Finding something calm…');
       const result = await api.findBedtimeContent(interest.value.trim(), selected?.value ?? 'any');
       status.clear();
       if (thisSession === session) {

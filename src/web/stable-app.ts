@@ -133,7 +133,7 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
       return;
     }
     store.replace(dashboard);
-    pageStatus.show('The simulated demo session was reset. Your personal data was not touched.');
+    pageStatus.show('Demo session reset. Your personal data wasn’t touched.');
   }
 
   const lullaby = createLullabyOverlay({
@@ -248,7 +248,7 @@ function startApp(root: HTMLElement, initialData: StableData): Dispose {
 
 /** Loads the saved data and puts the app into `root`. */
 export async function boot(root: HTMLElement): Promise<Dispose> {
-  root.replaceChildren(el('p', { class: 'loading' }, 'Opening the stable…'));
+  root.replaceChildren(el('p', { class: 'loading' }, 'Loading…'));
   try {
     return startApp(root, await api.loadConsistentSnapshot());
   } catch (error) {
@@ -259,7 +259,7 @@ export async function boot(root: HTMLElement): Promise<Dispose> {
       el(
         'main',
         { id: MAIN_CONTENT_ID, class: 'boot-error', role: 'alert', tabindex: -1 },
-        el('h1', {}, 'The stable door is stuck'),
+        el('h1', {}, 'Couldn’t load the app'),
         el('p', {}, error.message),
         button('Try again', () => void boot(root)),
       ),

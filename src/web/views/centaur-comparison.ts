@@ -5,13 +5,13 @@ import { el, setTrustedSvg } from '../dom.ts';
 const COMPARISON: ReadonlyArray<{ stage: AvatarStage; title: string; punchline: string }> = [
   {
     stage: 'reverse_centaur',
-    title: '3 a.m. AI-Supervised Dev (Reverse Centaur)',
-    punchline: 'Reports to the agents. Has not blinked since the second refactor.',
+    title: 'Reverse Centaur · 3 a.m.',
+    punchline: 'Works the night shift for the agents.',
   },
   {
     stage: 'true_centaur',
-    title: 'Well-Rested Dev (True Centaur)',
-    punchline: 'Holds the reins. The little robot is the one napping.',
+    title: 'True Centaur · Well rested',
+    punchline: 'Slept. The agents report to them.',
   },
 ];
 

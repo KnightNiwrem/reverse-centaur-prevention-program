@@ -72,7 +72,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
   // Navigation comes first, so Next keeps its place however long the beat below is.
   const element = el(
     'section',
-    { class: 'demo-bar', 'aria-label': 'Simulated demo showcase', hidden: true },
+    { class: 'demo-bar', 'aria-label': 'Interactive demo tour', hidden: true },
     el(
       'div',
       { class: 'demo-nav' },
@@ -98,7 +98,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     }
     loading = true;
     failed = false;
-    status.show('Setting the scene…');
+    status.show('Loading step…');
     // Controls stay enabled while loading, so that keyboard focus is not thrown to the page.
     element.setAttribute('aria-busy', 'true');
     const focused = document.activeElement;
@@ -152,7 +152,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     const acuteCrisis = isAcuteCrisis(model?.dashboard.coachHistory ?? []);
     if (beat.triggerLullabyOffer && !acuteCrisis && model?.nightMode) {
       elements.push(
-        button('Authorize Operation Lullaby', () => dependencies.openLullaby(), {
+        button('Start Operation Lullaby', () => dependencies.openLullaby(), {
           class: 'button button-primary',
         }),
       );
@@ -164,7 +164,7 @@ export function createDemoBar(dependencies: DemoBarDependencies): DemoBar {
     ) {
       elements.push(
         button(
-          step === INBOX_STEP ? 'Open Morning Inbox' : 'See it below',
+          step === INBOX_STEP ? 'Open Morning Inbox' : 'Jump to chat',
           () => dependencies.showHighlight(),
           { class: 'button button-quiet' },
         ),

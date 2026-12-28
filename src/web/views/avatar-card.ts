@@ -22,15 +22,15 @@ export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View 
   const ends = el(
     'p',
     { class: 'spectrum-ends', 'aria-hidden': 'true' },
-    el('span', {}, 'Horse up top'),
-    el('span', {}, 'Horse down below'),
+    el('span', {}, 'Reverse Centaur'),
+    el('span', {}, 'True Centaur'),
   );
   const score = el('p', { class: 'score' });
   const feedback = el('div', { class: 'feedback', 'aria-live': 'polite' });
   const detail = el(
     'details',
     { class: 'night-detail' },
-    el('summary', {}, 'Last night in detail'),
+    el('summary', {}, 'Latest check-in'),
     feedback,
   );
   const element = el(
@@ -100,8 +100,8 @@ export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View 
           'p',
           { class: 'empty' },
           dashboard.avatar.totalReports === 0
-            ? 'No nights logged yet. Everyone starts human, at 50.00. Log a night to see what changes.'
-            : 'Log a night to hear from the stablekeeper.',
+            ? 'No nights logged yet. Everyone starts as Human (50.00). Log a night to start tracking.'
+            : 'Log a night to update your avatar.',
         ),
       ];
     }
@@ -125,7 +125,7 @@ export function createAvatarCard({ idScope, addNote }: AvatarCardOptions): View 
           idScope,
         }),
       );
-      owner.textContent = profile.displayName ? `${profile.displayName}'s stall` : 'Your stall';
+      owner.textContent = profile.displayName ? `${profile.displayName}’s avatar` : 'Your avatar';
       stageName.textContent = avatar.stageLabel;
       tagline.textContent = avatar.stageTagline;
       tagline.hidden = distressed;

@@ -17,46 +17,53 @@ function factualSummary(report: SleepReport) {
   const delta = (report.scoreAfterHundredths - report.scoreBeforeHundredths) / 100;
   const stage =
     report.stageAfter === report.stageBefore
-      ? `${stageLabel(report.stageAfter)} held`
+      ? `Still ${stageLabel(report.stageAfter)}`
       : `${stageLabel(report.stageBefore)} → ${stageLabel(report.stageAfter)}`;
   return `${duration(report.durationMinutes)} vs ${duration(report.goalMinutesSnapshot)} goal · quality ${report.quality}/5 · score ${(report.scoreAfterHundredths / 100).toFixed(2)} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}) · ${stage}.`;
 }
 
 const stageLines = {
   reverse_centaur: {
-    entered: 'Full horse head achieved. AI has the reins. Time to close the lid.',
-    held: 'The glasses are still crooked. The horse has agreed to a screen break.',
-    improving: 'Still a horse head, but one ear has turned toward the pillow.',
+    entered: 'Full horse head. Time to take back your nights.',
+    held: 'Full horse head hangs on. Give yourself an earlier off-ramp tonight.',
+    improving: 'Heading the right way — one solid night down.',
   },
   horse_headed_apprentice: {
-    entered: 'Your fourth subagent spawned a fifth. The pillow has requested a word.',
-    held: 'The pillow is giving that “one more prompt” note a very long look.',
-    improving: 'One sticky note left, and the pillow is winning.',
+    entered: 'A pair of horse ears just showed up. Sleep is starting to slip.',
+    held: 'Ears still on. Tonight’s a good night to start losing them.',
+    improving: 'Less horse. More you. Keep going.',
   },
   human: {
-    entered: 'Back on two feet. The cardigan still fits.',
-    held: 'Two feet, two slippers. Everything accounted for.',
-    improving: 'Human again. Nice to have your hands back on the reins.',
+    entered: 'Back to plain Human. One rough night doesn’t define your progress.',
+    held: 'No horse developments to report.',
+    improving: 'Human again. Good to have your hands back on the reins.',
   },
   centaur_in_training: {
-    entered: 'A little wobble in the stride. Your hooves are still under you.',
-    held: 'Those sneakers have officially requested a bigger size.',
-    improving: 'Hooves outgrowing your sneakers. The stable approves.',
+    entered: 'A slight dip. Still more centaur than not.',
+    held: 'True Centaur is within reach.',
+    improving: 'You’re starting to look like the one in charge.',
   },
   true_centaur: {
-    entered: 'Four steady hooves and a napping robot. You’re back in command.',
-    held: 'Four steady hooves. The little robot has tucked itself in.',
-    improving: 'Four steady hooves and a napping robot. You’re back in command.',
+    entered: 'True Centaur unlocked. Well rested, clear-headed, and firmly in command.',
+    held: 'Your AI works for you. You actually slept. Show-off.',
+    improving: 'True Centaur unlocked. Well rested, clear-headed, and firmly in command.',
   },
 } satisfies Record<AvatarStage, Record<'entered' | 'held' | 'improving', string>>;
 
 function stageMessage(report: SleepReport) {
   const lines = stageLines[report.stageAfter];
-  if (report.stageAfter === report.stageBefore)
-    return report.stageAfter === 'reverse_centaur' && report.deltaPoints > 0
-      ? lines.improving
-      : lines.held;
-  return report.deltaPoints > 0 ? lines.improving : lines.entered;
+  if (report.stageAfter === report.stageBefore) {
+    if (report.stageAfter === 'reverse_centaur') {
+      if (report.deltaPoints > 0) return lines.improving;
+      if (report.causeCategory === 'ai_rabbit_hole')
+        return 'Your agents can survive one night without you.';
+    }
+    return lines.held;
+  }
+  if (report.deltaPoints > 0) return lines.improving;
+  if (report.stageAfter === 'horse_headed_apprentice' && report.causeCategory === 'ai_rabbit_hole')
+    return 'Your eighth agent just spawned its ninth. You’ve earned a pair of horse ears.';
+  return lines.entered;
 }
 
 function supportMessage(
@@ -75,16 +82,22 @@ function supportMessage(
       ? 'Keep tonight low-pressure. No targets, just a quiet room.'
       : 'If you can, set aside a quiet moment for yourself tonight.';
   } else if (tone === 'gentle') {
-    stablekeeperMessage = 'Thanks for checking in. There’s room to start fresh tonight.';
-    tonightNextStep = 'Choose one quiet activity before bed.';
+    stablekeeperMessage =
+      report.deltaPoints > 0
+        ? 'Sounds like a better night. Thanks for checking in.'
+        : 'Thanks for checking in. Tonight is a fresh start.';
+    tonightNextStep =
+      report.deltaPoints > 0
+        ? 'Keep whatever helped you settle that night.'
+        : 'Pick one quiet wind-down activity before bed.';
   } else {
     stablekeeperMessage = stageMessage(report);
     tonightNextStep =
       report.deltaPoints > 0
-        ? 'Repeat one thing that helped you settle last night.'
+        ? 'Stick with whatever helped you wind down that night.'
         : report.causeCategory === 'ai_rabbit_hole'
-          ? 'Save one next step, shut the lid and let the agents chew hay until morning.'
-          : 'Leave tomorrow’s list on paper and give yourself a quiet evening.';
+          ? 'Write down one next step, close the laptop, and let your agents wait until morning.'
+          : 'Write tomorrow’s list down early and give yourself a quiet evening.';
   }
   return { stablekeeperMessage, tonightNextStep };
 }
@@ -122,11 +135,11 @@ export function buildIdeaClosureMessage(
   isNight: boolean,
 ) {
   const saved = `“${idea.title.slice(0, 60)}” is safe in your Morning Inbox.`;
-  if (!isNight) return `${saved} Your first step is saved for later.`;
+  if (!isNight) return `${saved} Your first step is ready when you are.`;
   return (
     saved +
     (profile.playfulMode
-      ? ' Gate latched, agents asleep. Goodnight.'
+      ? ' Nothing else to do tonight. Goodnight.'
       : ' It can wait until morning. Goodnight.')
   );
 }

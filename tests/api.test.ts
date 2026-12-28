@@ -380,13 +380,29 @@ test('playful check-in speaks to the actual stage and direction', async () => {
     });
     return result.feedback.stablekeeperMessage;
   }
-  expect(await line(1, false)).toContain('subagent');
+  expect(await line(1, false)).toContain('eighth agent');
   expect(await line(2, false)).toContain('Full horse head');
-  expect(await line(3, false)).toContain('glasses');
-  expect(await line(4, true)).toContain('pillow');
+  expect(await line(3, false)).toContain('Your agents can survive');
+  expect(await line(4, true)).toContain('Less horse. More you.');
   expect(await line(5, true)).toContain('Human again');
-  expect(await line(6, true)).toContain('sneakers');
-  expect(await line(7, true)).toContain('napping robot');
+  expect(await line(6, true)).toContain('one in charge');
+  expect(await line(7, true)).toContain('True Centaur unlocked');
+});
+
+test('non-AI playful regression does not blame agents and gentle good nights acknowledge rest', async () => {
+  const racing = await api('POST', 'sleep', {
+    ...coding,
+    causeCategory: 'racing_mind',
+    localDate: '2026-12-10',
+  });
+  expect(racing.feedback.stablekeeperMessage).toContain('horse ears');
+  expect(racing.feedback.stablekeeperMessage).not.toMatch(/agent|prompt/i);
+
+  await api('PUT', 'profile', { ...profile, playfulMode: false });
+  const good = await api('POST', 'sleep', { ...excellent, localDate: '2026-12-11' });
+  expect(good.feedback.tone).toBe('gentle');
+  expect(good.feedback.stablekeeperMessage).toContain('better night');
+  expect(good.feedback.tonightNextStep).toContain('that night');
 });
 
 test('every write rejects stale or incomplete headers before doing work and reset checks both binding sources', async () => {

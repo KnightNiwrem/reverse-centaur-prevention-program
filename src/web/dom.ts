@@ -192,7 +192,7 @@ export async function runOnce(
     return true;
   } catch (error) {
     if (!(error instanceof ApiError)) {
-      status.show('Something went wrong on this page. Reload and try again.', 'error');
+      status.show('Something went wrong. Reload the page and try again.', 'error');
       throw error;
     }
     if (error.code === 'profile_changed') {

@@ -352,11 +352,14 @@ export function createCheckInWidget(dependencies: CheckInDependencies): CheckInW
     dateField.setError(dateIsValid ? null : 'Choose today or an earlier date.');
     hoursField.setError(
       durationMinutes === null
-        ? 'Enter whole hours and minutes, up to 24 hours. Use 0 if you did not sleep.'
+        ? 'Enter whole hours and minutes (up to 24h). Use 0 if you didn’t sleep.'
         : null,
     );
-    setChoiceError(qualityError, quality ? null : 'Rate the night from 1 to 5.');
-    setChoiceError(causeError, isCause(causeCategory) ? null : 'Pick the closest reason.');
+    setChoiceError(qualityError, quality ? null : 'Rate your sleep from 1 to 5.');
+    setChoiceError(
+      causeError,
+      isCause(causeCategory) ? null : 'Pick what best describes the night.',
+    );
 
     if (!dateIsValid || durationMinutes === null || !quality || !isCause(causeCategory)) {
       return null;
@@ -401,7 +404,7 @@ export function createCheckInWidget(dependencies: CheckInDependencies): CheckInW
     showDraft();
     if (setAside) {
       status.show(
-        `Your unsaved changes for ${formatLocalDate(setAside)} are kept. Switch back to that date to finish them.`,
+        `Unsaved edits for ${formatLocalDate(setAside)} were kept — switch back to that date to finish them.`,
       );
     } else {
       status.clear();

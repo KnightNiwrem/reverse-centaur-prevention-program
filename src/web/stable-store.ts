@@ -264,7 +264,7 @@ export function createStableStore(initialData: StableData, events: StoreEvents) 
           }
           chosenPreferences = null;
           events.changed();
-          events.report(`Could not save that choice. ${error.message}`);
+          events.report(`Couldn’t save your preference. ${error.message}`);
         }
       });
     },

@@ -18,31 +18,31 @@ const prompt = "I've just realized I could make an AI-powered game about sleep!"
 const topic = 'Coding late into the evening';
 const interest = 'otters';
 const scenes = {
-  1: [
-    'Four steady hooves',
-    'Two excellent nights. The little robot is already asleep.',
-    'True Centaur',
-  ],
+  1: ['Well rested and in command', 'Two solid nights. Pip is a True Centaur.', 'True Centaur'],
   2: [
     'One more prompt',
-    'Four late nights chasing agent tasks put AI in the saddle.',
+    'Four late nights babysitting agents. Hello, horse head.',
     'Reverse Centaur',
   ],
   3: ['2:14 a.m.', prompt, 'Midnight idea'],
-  4: ['Gate latched', 'The idea is safe. The brainstorm can wait until morning.', 'Stablekeeper'],
+  4: [
+    'Idea parked',
+    'The idea is saved for morning. No midnight brainstorming allowed.',
+    'Idea capture',
+  ],
   5: [
     'Back in command',
-    'Four recovery nights later, the idea is waiting in daylight.',
+    'Four good nights later: True Centaur again, and the idea’s still here.',
     'Morning Inbox',
   ],
   6: [
     'A different kind of night',
-    'Two difficult nights with insomnia. No blame, just support.',
+    'Two rough nights of insomnia. The avatar slips; the jokes stop.',
     'Sleep research',
   ],
   7: [
     'A brief interruption',
-    'The Chief Safety Mare calls for a review. The Stablekeeper waves it through.',
+    'The Chief Safety Mare objects to the sleep search. Stablekeeper overrules her and shows the example source.',
     'Chief Safety Mare',
   ],
   8: [
@@ -100,7 +100,7 @@ export const demoConnectors: ConnectorStatusSummary = {
     mode: 'demo_scripted',
     configured: false,
     gatewayEndpoint: null,
-    detail: 'Scripted demo cards.',
+    detail: 'Scripted demo examples.',
   },
   llm: {
     mode: 'unavailable',
@@ -110,7 +110,7 @@ export const demoConnectors: ConnectorStatusSummary = {
     detail: 'Scripted demo conversation.',
   },
   tts: { mode: 'unavailable', configured: false, detail: 'Pre-recorded Speechify demo audio.' },
-  suno: { configured: false, detail: 'Audio is off.' },
+  suno: { configured: false, detail: 'Not enabled.' },
 };
 
 function researchCard(insomnia: boolean): ExaResearchResult {
@@ -258,7 +258,7 @@ export class DemoController {
       );
       turn = say(
         'assistant',
-        'Saved in your Morning Inbox. No brainstorming tonight. Even the subagents are in slippers.',
+        'Saved. No brainstorming tonight — it can be brilliant at 9 a.m.',
         'wind_down',
         capturedIdea.id,
       );
@@ -271,16 +271,10 @@ export class DemoController {
         'morning',
       );
     } else if (step === 8) {
-      say('user', `A quiet fact about ${interest}`, 'bedtime_companion');
+      say('user', `Tell me a quiet fact about ${interest}.`, 'bedtime_companion');
       say('assistant', 'Here’s one last quiet fact from the kelp beds.', 'bedtime_companion');
       say('user', 'Can we brainstorm just one more time?', 'wind_down');
-      turn = say(
-        'assistant',
-        'Ordinary wind-down protocols have failed. Authorize Operation Lullaby?',
-        'wind_down',
-        null,
-        true,
-      );
+      turn = say('assistant', 'Fine. You leave me no choice.', 'wind_down', null, true);
       suggestedAction = 'operation_lullaby';
     } else return null;
     return {

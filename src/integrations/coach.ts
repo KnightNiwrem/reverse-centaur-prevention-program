@@ -451,7 +451,9 @@ export class StablekeeperCoach {
         profileId,
         profileRevision,
         fallbackNotice:
-          reply.sourceMode === 'deterministic_safety' ? 'Offline safety guidance.' : null,
+          reply.sourceMode === 'deterministic_safety'
+            ? 'Built-in safety guidance (offline).'
+            : null,
         safetyNotice: acute ? SAFETY_NOTICE : null,
         providerError: result.ok ? null : result.message,
       };

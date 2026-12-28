@@ -181,7 +181,7 @@ test('every beat is independently replayable, real scores and local rows survive
   expect(eight.bedtimeResult?.body).toBeTruthy();
   expect(eight.beat.triggerLullabyOffer).toBeTrue();
   expect(eight.coachResult?.turn).toMatchObject({ offerLullaby: true, cameo: null });
-  expect(eight.coachResult?.turn.content).toContain('Authorize Operation Lullaby?');
+  expect(eight.coachResult?.turn.content).toContain('Fine. You leave me no choice.');
   app.close();
   app = setup();
   expect(await api('dashboard')).toMatchObject({ demoActive: true, demoStep: 8 });
@@ -266,7 +266,7 @@ test('all eight beats, demo dashboards and pre-recorded audio make zero provider
     audioSource: 'demo_audio',
     audioUrl: '/demo-lullaby.mp3',
     durationSeconds: 28,
-    rightsNote: 'Pre-prepared Speechify demo narration of original Stablekeeper verses.',
+    rightsNote: 'Pre-recorded Speechify demo narration of original lyrics.',
     fallbackNotice: null,
   });
   expect((await api('lullaby', { includeAudio: false })).audioSource).toBe('text_only');

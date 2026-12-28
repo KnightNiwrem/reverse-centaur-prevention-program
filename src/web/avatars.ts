@@ -605,26 +605,26 @@ interface StageIllustration {
 const STAGE_ILLUSTRATIONS: Record<AvatarStage, StageIllustration> = {
   reverse_centaur: {
     description:
-      'Reverse centaur: a bleary horse head in crooked glasses on a slumped human body, gripping a glowing laptop at 3 a.m.',
+      'Reverse Centaur: a tired horse head in crooked glasses on a slumped human body, hunched over a glowing laptop at 3 a.m.',
     draw: reverseCentaur,
   },
   horse_headed_apprentice: {
     description:
-      'Horse-headed apprentice: a tired developer with sprouting horse ears and muzzle, hovering over a keyboard while eyeing a pillow',
+      'Horse-Headed Apprentice: an exhausted developer with sprouting horse ears and a muzzle, hovering over a keyboard beside a pillow.',
     draw: horseHeadedApprentice,
   },
   human: {
-    description: 'Human: a slightly rumpled developer in a cosy cardigan holding a steaming mug',
+    description: 'Human: a relaxed developer in a cozy cardigan holding a steaming mug.',
     draw: human,
   },
   centaur_in_training: {
     description:
-      'Centaur in training: a bright-eyed human growing a pony tail, with hooves stepping out of sneakers',
+      'Centaur in Training: a bright-eyed human growing a horse’s tail, with hooves stepping out of sneakers.',
     draw: centaurInTraining,
   },
   true_centaur: {
     description:
-      'True centaur: a serene human upper body on a chestnut steed, with a small robot napping by one hoof',
+      'True Centaur: a calm, well-rested human torso on a chestnut horse body, holding brass reins with a small helper robot on standby.',
     draw: trueCentaur,
   },
 };
@@ -655,7 +655,7 @@ export function renderAvatarSvg(stage: AvatarStage, options: AvatarRenderOptions
 /** The Chief Safety Mare, a fictional and very solemn equine adviser. */
 export function renderMarePortraitSvg(): string {
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Chief Safety Mare, peering over stern spectacles with ears pinned back, holding a folder titled Responsible Horsepower Scaling Policy">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Chief Safety Mare: a stern horse peering over glasses with ears pinned back, holding a folder titled Responsible Horsepower Scaling Policy.">` +
     `<clipPath id="mare-medallion"><circle cx="80" cy="80" r="75"/></clipPath>` +
     `<g clip-path="url(#mare-medallion)">` +
     `<rect width="160" height="160" fill="#cdbf9f"/>` +

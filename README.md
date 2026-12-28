@@ -12,7 +12,7 @@ The whole app is one screen: a conversation with the Stablekeeper, with your ava
 
 - **Chat first:** Ask, vent or say how you slept. When you describe a night or a sleep goal, the Stablekeeper opens the matching form already filled in; nothing is saved until you confirm it. Saved nights, parked ideas, research and bedtime reading appear as cards in the conversation.
 - **Shortcuts that skip the model:** The buttons under the conversation (and the **+** menu) log a night, set your goal, park an idea, search Exa or fetch a reading directly.
-- **Your Stable:** Morning Inbox, Sleep History, Sleep Goals and Privacy & Data open from the sidebar without a model call.
+- **Sidebar:** Chat, Morning Inbox, Sleep History, Sleep Goals, and Privacy & Data open from the sidebar without a model call.
 - **Deterministic 5-Stage Living Avatar:** A continuous internal score (`0.00–100.00`) maps deterministically across five custom-illustrated SVG stages — _Reverse Centaur_, _Horse-Headed Apprentice_, _Human_, _Centaur in Training_, and _True Centaur_ — with reversible rolling recovery, exact per-night explanations, and an opt-in Hack-mas _Festive Stable Sweater_ toggle.
 - **Affectionate Stablekeeper Coach & Midnight Idea Inbox:** An OpenAI agent that can look up sleep research, park a 2 a.m. idea with one next step for morning, fetch quiet bedtime reading and offer Operation Lullaby. By day it helps review the inbox and plan the evening; at night it winds the conversation down instead of inviting a brainstorming rabbit hole. Each reply is labelled with who wrote it.
 - **Compassion Over Blame:** Poor sleep always moves the avatar regardless of cause (including involuntary insomnia, illness, or family emergencies), while the Stablekeeper switches deterministically to warm, blame-free support, suppresses jokes and cameos, and suggests real-world professional support when sleep difficulty persists.
@@ -24,7 +24,7 @@ The whole app is one screen: a conversation with the Stablekeeper, with your ava
 
 ### When a provider is unavailable
 
-There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the Morning Inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby says so plainly, keeps the provider's error under **What happened**, and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
+There is no silent switch to another provider. If OpenAI cannot answer, the coach shows the error and adds no reply; check-ins, the Morning Inbox, memories and settings keep working. If Speechify cannot narrate, Operation Lullaby says so plainly, keeps the provider's error under **Technical details**, and offers quiet text mode. A page showing a profile that has since changed (for example, the demo was entered or reset in another tab) has its writes refused and asks you to refresh.
 
 ## Architecture
 

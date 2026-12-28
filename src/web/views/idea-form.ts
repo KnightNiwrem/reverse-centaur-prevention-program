@@ -13,11 +13,15 @@ export function createIdeaForm({ onParked, secondaryAction }: IdeaFormDependenci
   const title = el('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
   const essence = el('textarea', { rows: 2, maxlength: 500 });
   const nextStep = el('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
-  const titleField = field('Title', title);
-  const essenceField = field('Essence', essence, 'A sentence or two is plenty.');
+  const titleField = field('Idea title', title);
+  const essenceField = field('What’s the idea?', essence, 'A sentence or two is plenty.');
   const nextStepField = field('First step for tomorrow', nextStep);
   const status = statusLine();
-  const submit = el('button', { type: 'submit', class: 'button button-primary' }, 'Park it');
+  const submit = el(
+    'button',
+    { type: 'submit', class: 'button button-primary' },
+    'Save for morning',
+  );
   // One id for the note being written, kept across retries so it is saved once.
   const requestIds = createClientRequestIds();
 
@@ -41,9 +45,13 @@ export function createIdeaForm({ onParked, secondaryAction }: IdeaFormDependenci
   element.addEventListener('submit', (event) => {
     event.preventDefault();
     const required = [
-      { control: title, entry: titleField, message: 'Give the idea a name.' },
-      { control: essence, entry: essenceField, message: 'Note the gist in a few words.' },
-      { control: nextStep, entry: nextStepField, message: 'Name one small step for daylight.' },
+      { control: title, entry: titleField, message: 'Give your idea a short title.' },
+      {
+        control: essence,
+        entry: essenceField,
+        message: 'Add a quick summary — a sentence or two is plenty.',
+      },
+      { control: nextStep, entry: nextStepField, message: 'Add one small next step for tomorrow.' },
     ];
     for (const { control, entry, message } of required) {
       entry.setError(control.value.trim() ? null : message);

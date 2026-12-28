@@ -10,9 +10,9 @@ export function lullabyOfferCard(playful: boolean, openLullaby: () => void): HTM
       'p',
       {},
       playful
-        ? 'Ordinary wind-down protocols have failed. I am not a licensed singer.'
-        : 'Quiet verses in a dark room. Nothing plays until you say so.',
+        ? 'Ordinary wind-down protocols have failed. I am not a licensed lullaby provider.'
+        : 'A short, quiet lullaby on a dark screen. Nothing plays until you choose audio.',
     ),
-    button('Authorize Operation Lullaby', openLullaby, { class: 'button button-primary' }),
+    button('Start Operation Lullaby', openLullaby, { class: 'button button-primary' }),
   );
 }

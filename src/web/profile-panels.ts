@@ -282,7 +282,7 @@ export function createProfilePanels(dependencies: PanelDependencies) {
     discuss(idea) {
       shell.ensureChatVisible();
       composer.prefill(
-        `Let’s talk about my parked idea “${idea.title}”. First step: ${idea.morningNextStep}`,
+        `Let’s look at my saved idea “${idea.title}”. First step: ${idea.morningNextStep}`,
       );
     },
   });

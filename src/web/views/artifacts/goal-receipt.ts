@@ -13,6 +13,6 @@ export function createGoalReceipt(profile: UserProfile, openAllSettings: () => v
       {},
       `Sleep goal saved · ${bedtimeStart} → ${bedtimeEnd} · ${formatDuration(goalMinutes)} · ${timezone}`,
     ),
-    button('Adjust', openAllSettings, { class: 'link-button' }),
+    button('Edit', openAllSettings, { class: 'link-button' }),
   );
 }

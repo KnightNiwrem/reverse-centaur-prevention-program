@@ -19,9 +19,9 @@ const RESET_COPY = {
     action: 'Reset Demo Data',
   },
   personal: {
-    heading: 'Erase personal data',
+    heading: 'Reset personal data',
     explanation:
-      'Deletes your settings, check-ins, ideas, memories and coach conversations. This cannot be undone.',
+      'Deletes your settings, check-ins, ideas, memories, and chat history. This cannot be undone.',
     confirmation: 'I understand, erase all of my data',
     action: 'Reset All Personal Data',
   },
@@ -82,7 +82,7 @@ export function createMemoryPrivacyView(
   let editorContent: HTMLTextAreaElement | null = null;
   /** The Edit button of each listed memory, so focus can return to it. */
   const editButtons = new Map<string, HTMLButtonElement>();
-  const memoryHeading = el('h3', { tabindex: -1 }, 'What the stablekeeper remembers');
+  const memoryHeading = el('h3', { tabindex: -1 }, 'Saved memories');
 
   /** The pressed button is gone once the list redraws, so focus moves to what replaced it. */
   function focusMemory(id: string | undefined): void {
@@ -194,14 +194,14 @@ export function createMemoryPrivacyView(
             }
             return editor(memory);
           })
-        : [el('li', { class: 'empty' }, 'Nothing remembered yet.')]),
+        : [el('li', { class: 'empty' }, 'No memories saved yet.')]),
     );
   }
 
   const newCategory = categorySelect('preference');
   const newContent = el('textarea', { rows: 2, maxlength: 500 });
   const newContentField = field('New memory', newContent);
-  const addSubmit = el('button', { type: 'submit', class: 'button' }, 'Remember this');
+  const addSubmit = el('button', { type: 'submit', class: 'button' }, 'Save memory');
   const addForm = el(
     'form',
     { novalidate: true },
@@ -212,7 +212,7 @@ export function createMemoryPrivacyView(
   addForm.addEventListener('submit', (event) => {
     event.preventDefault();
     const content = newContent.value.trim();
-    newContentField.setError(content ? null : 'Write something to remember.');
+    newContentField.setError(content ? null : 'Enter a note to save.');
     const category = newCategory.value;
     if (!content || !isMemoryCategory(category)) {
       return;
@@ -253,7 +253,7 @@ export function createMemoryPrivacyView(
   const resetHeading = el('h3', {});
   const resetExplanation = el('p', {});
   const resetConfirmationLabel = el('span', {});
-  const heading = el('h2', { id: 'privacy-heading' }, 'Memory & privacy');
+  const heading = el('h2', { id: 'privacy-heading' }, 'Privacy & Data');
   const element = el(
     'dialog',
     { class: 'privacy-dialog', 'aria-labelledby': heading.id },
@@ -270,11 +270,15 @@ export function createMemoryPrivacyView(
       el(
         'ul',
         { class: 'privacy-summary' },
-        el('li', {}, 'Your data stays in this server’s database, shared by everyone with access.'),
         el(
           'li',
           {},
-          'Coach messages send sleep context to OpenAI. Research sends Exa only topic words.',
+          'Your data is stored on this server’s SQLite database. Anyone who can open this app shares the same personal data.',
+        ),
+        el(
+          'li',
+          {},
+          'Coach messages can send sleep context to OpenAI. Research sends Exa only general topic keywords and public source URLs.',
         ),
       ),
       el('details', {}, el('summary', {}, 'Data & connector details'), policies),
@@ -307,7 +311,7 @@ export function createMemoryPrivacyView(
     // The demo never calls them, so "not connected" would read as broken.
     const unusedInDemo = 'Not used in the scripted tour.';
     const rows = [
-      ['Stored', 'Settings, sleep check-ins, ideas, memories and coach conversations.'],
+      ['Stored', 'Settings, sleep check-ins, ideas, memories, and chat history.'],
       ['Where', privacy.storageLocation],
       ['Sent to Exa', privacy.outboundExaPolicy],
       ['Sent to OpenAI', privacy.outboundLlmPolicy],

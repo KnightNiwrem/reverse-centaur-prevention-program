@@ -31,7 +31,7 @@ export function createWidgetFrame(
   const prefilledBadge = el(
     'span',
     { class: 'badge prefilled-badge', hidden: true },
-    'Prefilled from what you said',
+    'Filled from chat',
   );
   const element = el(
     'section',

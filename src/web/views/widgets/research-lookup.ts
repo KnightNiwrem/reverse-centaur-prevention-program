@@ -4,10 +4,10 @@ import { button, el, field, runOnce, statusLine } from '../../dom.ts';
 import { createWidgetFrame, dismissButton, type InlineWidget } from './widget-frame.ts';
 
 const OBSTACLE_SUGGESTIONS = [
-  'winding down after coding',
-  'waking up at 3 a.m.',
-  'racing thoughts at bedtime',
-  'irregular sleep schedule',
+  'Winding down after coding',
+  'Waking up at 3 a.m.',
+  'Racing thoughts at bedtime',
+  'Irregular sleep schedule',
 ];
 
 interface ResearchLookupDependencies {
@@ -24,11 +24,15 @@ export interface ResearchWidget extends InlineWidget {
 export function createResearchWidget(dependencies: ResearchLookupDependencies): ResearchWidget {
   const obstacle = el('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
   const obstacleField = field(
-    'What is getting in the way?',
+    'What’s keeping you awake?',
     obstacle,
     'Sent to Exa as a short topic search. Leave out names and private details.',
   );
-  const submit = el('button', { type: 'submit', class: 'button button-primary' }, 'Search Exa');
+  const submit = el(
+    'button',
+    { type: 'submit', class: 'button button-primary' },
+    'Search with Exa',
+  );
   const status = statusLine();
   let distressed = false;
   /** Bumped on dismissal, so a result nobody is waiting for stays off the page. */
@@ -69,13 +73,13 @@ export function createResearchWidget(dependencies: ResearchLookupDependencies): 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const query = obstacle.value.trim();
-    obstacleField.setError(query ? null : 'Describe the obstacle, or pick a suggestion.');
+    obstacleField.setError(query ? null : 'Enter a sleep topic, or pick a suggestion below.');
     if (!query) {
       return;
     }
     const thisSession = session;
     void runOnce(submit, status, async () => {
-      status.show('Fetching sources…');
+      status.show('Searching sources…');
       const result = await api.research(query, distressed);
       status.clear();
       if (thisSession === session) {

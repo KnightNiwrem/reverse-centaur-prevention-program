@@ -26,7 +26,7 @@ interface NavItem {
   metaUnit: HTMLElement;
 }
 
-const DESTINATION_LABELS: Record<Destination, string> = { chat: 'Stablekeeper', ...SPACE_TITLES };
+const DESTINATION_LABELS: Record<Destination, string> = { chat: 'Chat', ...SPACE_TITLES };
 const DESTINATIONS: readonly Destination[] = ['chat', 'inbox', 'history', 'goals'];
 
 /** The count or summary beside a saved space. Counts stay hidden at night. */
@@ -85,13 +85,12 @@ export function createSidebar(actions: SidebarActions): Sidebar {
 
   const element = el(
     'aside',
-    { id: 'stable-sidebar', class: 'stable-sidebar', 'aria-label': 'Your stable' },
+    { id: 'stable-sidebar', class: 'stable-sidebar', 'aria-label': 'Avatar and navigation' },
     closeButton,
     avatar.element,
     el(
       'nav',
-      { 'aria-label': 'Saved spaces' },
-      el('p', { class: 'eyebrow' }, 'Your stable'),
+      { 'aria-label': 'Main navigation' },
       el(
         'ul',
         {},
@@ -108,7 +107,7 @@ export function createSidebar(actions: SidebarActions): Sidebar {
     // Without a cue, a pressed toggle with no visible sweater looks broken.
     const paused = distressed && preferences.festiveSweater;
     sweater.textContent = paused ? 'Sweater paused' : 'Festive sweater';
-    sweater.title = paused ? 'Festive flair pauses on tough nights. Your choice is saved.' : '';
+    sweater.title = paused ? 'Paused on tough nights. Your preference is saved.' : '';
     sweater.dataset.paused = String(paused);
   }
 

@@ -258,11 +258,12 @@ const originalStory: BedtimeContentResult = {
   kind: 'story',
   title: 'The Night Porter',
   body: 'Every evening a reverse centaur named Pip carried the moon upstairs in a pail of water. At each landing he stopped to let the ripples settle, his soft nose just above the little silver disk. By the attic window he was so sleepy that he set the pail beside his bed. The moon climbed out on its own, tucked a square of light around his feet, and took the rest of the night shift.',
-  rightsNote: 'An original Stablekeeper story.',
+  rightsNote: 'Original bedtime story.',
   sourceMode: 'fallback_offline',
   cached: false,
   citation: null,
-  fallbackNotice: 'No suitable Exa item was available. Here’s a story from the stable.',
+  fallbackNotice:
+    'No suitable Exa result was available, so here’s an original bedtime story instead.',
 };
 
 type Connection = { mode: 'direct_api' | 'sprites_gateway'; base: string };
@@ -441,11 +442,11 @@ export class ExaClient {
       evidenceSummary: first
         ? `From ${first.domain} — “${first.snippet}”`
         : 'No verified research was retrieved.',
-      uncertaintyNote: 'General information cannot establish what is affecting your sleep.',
+      uncertaintyNote: 'General sleep guidance can’t pinpoint what’s affecting your sleep.',
       professionalHelpNote: distress
         ? 'If this keeps happening, consider talking with a doctor or sleep specialist.'
         : null,
-      fallbackNotice: first ? null : 'Exa evidence is unavailable. No sources were added.',
+      fallbackNotice: first ? null : 'No verified sources were added.',
       cameo: first || options.forceCameo ? this.researchCameo(options, distress) : null,
     };
   }
@@ -474,8 +475,8 @@ export class ExaClient {
       sourceMode: evidence.sourceMode,
       cached: evidence.cached,
       rightsNote: fact
-        ? 'Short source excerpt. Follow the citation for context.'
-        : 'Public-domain status unverified. Link only.',
+        ? 'Short excerpt — follow the source link for the full page.'
+        : 'Public-domain status unverified — link only.',
       fallbackNotice: null,
     };
   }

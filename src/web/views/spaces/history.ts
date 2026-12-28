@@ -71,7 +71,7 @@ export function createHistorySpace(dependencies: HistoryDependencies): View {
           'Delete',
           (trigger) => {
             if (
-              !window.confirm(`Delete the check-in for ${date}? Later scores are recalculated.`)
+              !window.confirm(`Delete the check-in for ${date}? Later scores will be recalculated.`)
             ) {
               return;
             }

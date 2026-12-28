@@ -21,11 +21,11 @@ export function hasRecurringInsomnia(newestFirst: SleepReport[], report: SleepRe
 }
 
 const stages = {
-  reverse_centaur: ['Reverse Centaur', 'AI Has the Reins'],
-  horse_headed_apprentice: ['Horse-Headed Apprentice', 'Slipping the Bridle'],
-  human: ['Human', 'Unbridled Human'],
-  centaur_in_training: ['Centaur in Training', 'Finding Your Stride'],
-  true_centaur: ['True Centaur', 'Human in Command'],
+  reverse_centaur: ['Reverse Centaur', 'AI has the reins'],
+  horse_headed_apprentice: ['Horse-Headed Apprentice', 'On thin sleep'],
+  human: ['Human', 'Could go either way'],
+  centaur_in_training: ['Centaur in Training', 'Finding your stride'],
+  true_centaur: ['True Centaur', 'Human in command'],
 } satisfies Record<AvatarStage, [string, string]>;
 
 export function stageLabel(stage: AvatarStage) {

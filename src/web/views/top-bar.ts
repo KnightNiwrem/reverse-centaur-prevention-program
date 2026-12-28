@@ -37,7 +37,7 @@ export function createTopBar(actions: TopBarActions): TopBar {
     'aria-controls': 'stable-sidebar',
     'aria-expanded': 'false',
   });
-  sidebarToggle.append(menuIcon, el('span', { class: 'toggle-label' }, 'Stable'));
+  sidebarToggle.append(menuIcon, el('span', { class: 'toggle-label' }, 'Menu'));
 
   const portrait = el('span', { class: 'pill-portrait' });
   const pillStage = el('span', { class: 'pill-stage' });
@@ -50,7 +50,7 @@ export function createTopBar(actions: TopBarActions): TopBar {
   pill.append(
     portrait,
     el('span', { class: 'pill-text' }, pillStage, pillScore),
-    el('span', { class: 'visually-hidden' }, 'Show your avatar'),
+    el('span', { class: 'visually-hidden' }, 'View avatar details'),
   );
 
   const themeInputs = THEME_OPTIONS.map(({ value, label }) => {

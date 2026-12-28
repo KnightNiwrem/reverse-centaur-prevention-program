@@ -351,7 +351,7 @@ describe('stable chrome', () => {
     const preferences = { nightModeOverride: 'auto', festiveSweater: true } as const;
     sidebar.render(model({ preferences, distressed: true }));
     const toggle = findButton(sidebar.element, 'Sweater paused');
-    expect(toggle.title).toContain('pauses on tough nights');
+    expect(toggle.title).toContain('Paused on tough nights');
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     sidebar.render(model({ preferences }));
     expect(toggle.textContent).toBe('Festive sweater');
@@ -602,7 +602,7 @@ describe('conversation', () => {
     expect(findByClass(view.element, 'slip-closure')[0].hidden).toBe(false);
     expect(findByClass(view.element, 'support-note')).toHaveLength(1);
     expect(findByClass(view.element, 'lullaby-offer')).toHaveLength(1);
-    findButton(view.element, 'Authorize Operation Lullaby').click();
+    findButton(view.element, 'Start Operation Lullaby').click();
     expect(opened).toBe(1);
   });
 
@@ -620,7 +620,7 @@ describe('conversation', () => {
 
     const view = stream();
     view.render(history(turns));
-    findButton(view.element, 'Back to your pasture').click();
+    findButton(view.element, 'Dismiss').click();
     expect(findByClass(view.element, 'mare-cameo')).toHaveLength(0);
   });
 
@@ -771,7 +771,7 @@ describe('composer', () => {
     expect(hint().hidden).toBe(true);
     await send('a long story');
     expect(hint().hidden).toBe(false);
-    expect(hint().textContent).toBe('Check-ins, Morning Inbox, and Lullaby still work offline');
+    expect(hint().textContent).toBe('Check-ins, Inbox, and Lullaby still work.');
     expect(findByClass(view.element, 'coach-source')[0].textContent).toBe('OpenAI Unavailable');
   });
 
@@ -791,7 +791,7 @@ describe('composer', () => {
     const placeholder = () => findAll(view.element, 'input')[0].getAttribute('placeholder');
     view.render(model());
     expect(labels()).toEqual(['Log last night', 'Park an idea', 'Sleep research']);
-    expect(placeholder()).toBe('Ask or log last night…');
+    expect(placeholder()).toBe('How did you sleep?');
     const menuLullaby = () =>
       findByClass(view.element, 'tools-menu-panel')[0].children.find(
         (item) => item.textContent === 'Operation Lullaby',
@@ -849,7 +849,7 @@ describe('Operation Lullaby overlay', () => {
         now += seconds * 1000;
         tick?.();
       },
-      async begin(choice: 'Begin with soft audio' | 'Quiet text only') {
+      async begin(choice: 'Play softly' | 'Quiet text only') {
         view.open();
         findButton(view.element, choice).click();
         await settled();
@@ -863,7 +863,7 @@ describe('Operation Lullaby overlay', () => {
     const sent = serve(() => LULLABY);
     const { view, activity, text } = overlay();
     view.open();
-    expect(text()).toContain('Play soft lullaby audio (35% volume) or quiet text only?');
+    expect(text()).toContain('Listen softly, or just read?');
     findButton(view.element, 'Cancel').click();
     expect(sent).toHaveLength(0);
     expect(activity).toEqual([true, false]);
@@ -873,7 +873,7 @@ describe('Operation Lullaby overlay', () => {
   test('soft audio plays once at 35%, fades out and settles with nothing to replay', async () => {
     const sent = serve(() => LULLABY);
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     expect(sent[0]).toMatchObject({ path: '/api/lullaby', body: { includeAudio: true } });
     const audio = lullaby.audio();
     expect(audio.getAttribute('src')).toBe('/api/audio/lullaby-1');
@@ -891,9 +891,9 @@ describe('Operation Lullaby overlay', () => {
     lullaby.advance(1);
     expect(audio.paused).toBe(true);
     expect(lullaby.ticking()).toBe(false);
-    expect(lullaby.text()).toContain('The stable is dark. Goodnight.');
+    expect(lullaby.text()).toContain('Lights out. Goodnight.');
     expect(findAll(lullaby.view.element, 'button').map((button) => button.textContent)).toEqual([
-      'Return to stable',
+      'Close',
     ]);
   });
 
@@ -907,16 +907,16 @@ describe('Operation Lullaby overlay', () => {
     lullaby.advance(30);
     expect(lullaby.text()).toContain('Sleep timer 1:00');
     lullaby.advance(60);
-    expect(lullaby.text()).toContain('The stable is dark. Goodnight.');
+    expect(lullaby.text()).toContain('Lights out. Goodnight.');
   });
 
   test('a blocked autoplay falls back to the words', async () => {
     serve(() => LULLABY);
     FakeElement.playResult = () => Promise.reject(new Error('NotAllowedError'));
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     expect(lullaby.audio()).toBeUndefined();
-    expect(lullaby.text()).toContain('Your browser kept the audio off.');
+    expect(lullaby.text()).toContain('Audio couldn’t start.');
     expect(lullaby.text()).toContain('Rest, small build.');
     expect(lullaby.ticking()).toBe(true);
   });
@@ -929,7 +929,7 @@ describe('Operation Lullaby overlay', () => {
       body.includeAudio ? speechFailure() : { ...LULLABY, audioUrl: null },
     );
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     const alert = findAll(lullaby.view.element, 'p').find(
       (paragraph) => paragraph.getAttribute('role') === 'alert',
     );
@@ -951,13 +951,13 @@ describe('Operation Lullaby overlay', () => {
   test('a narration failure can be dismissed, and a text failure offers nothing to retry', async () => {
     serve(speechFailure);
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
-    findButton(lullaby.view.element, 'Dismiss').click();
+    await lullaby.begin('Play softly');
+    findButton(lullaby.view.element, 'Close').click();
     expect(lullaby.view.active).toBe(false);
 
     await lullaby.begin('Quiet text only');
     expect(findAll(lullaby.view.element, 'button').map((button) => button.textContent)).toEqual([
-      'Dismiss',
+      'Close',
     ]);
   });
 
@@ -966,7 +966,7 @@ describe('Operation Lullaby overlay', () => {
       failure(409, 'profile_changed', 'The active profile changed. Refresh the page to continue.'),
     );
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     expect(lullaby.text()).toContain('Refresh the page to continue.');
     findButton(lullaby.view.element, 'Refresh view').click();
     expect(lullaby.refreshes()).toBe(1);
@@ -977,20 +977,20 @@ describe('Operation Lullaby overlay', () => {
     let audioUrl = '/demo-lullaby.mp3';
     serve(() => ({ ...LULLABY, audioUrl, audioSource: 'demo_audio' }));
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     expect(lullaby.audio().getAttribute('src')).toBe('/demo-lullaby.mp3');
     lullaby.view.close();
 
     audioUrl = 'https://example.org/demo-lullaby.mp3';
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     expect(lullaby.audio()).toBeUndefined();
-    expect(lullaby.text()).toContain('No audio is available tonight.');
+    expect(lullaby.text()).toContain('Audio isn’t available right now.');
   });
 
   test('stop releases the audio, and a late reply cannot reopen a closed session', async () => {
     serve(() => LULLABY);
     const lullaby = overlay();
-    await lullaby.begin('Begin with soft audio');
+    await lullaby.begin('Play softly');
     const audio = lullaby.audio();
     findButton(lullaby.view.element, 'Stop & close').click();
     expect(audio.paused).toBe(true);
@@ -998,7 +998,7 @@ describe('Operation Lullaby overlay', () => {
     expect(lullaby.view.active).toBe(false);
 
     lullaby.view.open();
-    findButton(lullaby.view.element, 'Begin with soft audio').click();
+    findButton(lullaby.view.element, 'Play softly').click();
     lullaby.view.close();
     await settled();
     expect(lullaby.text()).toBe('');
@@ -1053,8 +1053,8 @@ describe('demo showcase bar', () => {
     expect(fake(bar.element).hidden).toBe(false);
     expect(text()).toContain('Simulated Demo Data');
     expect(text()).toContain('Step 2 / 8 · Beat 2');
-    expect(text()).toContain('3 a.m. AI-Supervised Dev (Reverse Centaur)');
-    expect(text()).toContain('Well-Rested Dev (True Centaur)');
+    expect(text()).toContain('Reverse Centaur · 3 a.m.');
+    expect(text()).toContain('True Centaur · Well rested');
     expect(
       findByClass(bar.element, 'comparison-portrait').map(
         (portrait) => portrait.getAttribute('data-svg')?.match(/data-stage="(\w+)"/)?.[1],
@@ -1072,7 +1072,7 @@ describe('demo showcase bar', () => {
     pills[7].click();
     await settled();
     expect(findButton(bar.element, 'Next').disabled).toBe(true);
-    expect(findButton(bar.element, 'Authorize Operation Lullaby')).toBeDefined();
+    expect(findButton(bar.element, 'Start Operation Lullaby')).toBeDefined();
 
     findButton(bar.element, 'Exit demo').click();
     await settled();
@@ -1278,7 +1278,7 @@ describe('memory and privacy dialog', () => {
 
   test('outside the demo, it warns that personal data goes, and reports connectors truthfully', () => {
     const offline = privacyDialog({});
-    expect(offline.text()).toContain('Erase personal data');
+    expect(offline.text()).toContain('Reset personal data');
     expect(findButton(offline.view.element, 'Reset All Personal Data')).toBeDefined();
     expect(offline.text()).toContain('OpenAI connectionNot connected.');
     expect(offline.text()).toContain('Narration voiceNot connected.');
@@ -1327,11 +1327,11 @@ describe('M3 steward regression guards', () => {
     expect(findByClass(dock.element, 'coach-source')[0].textContent).toBe(
       'Earlier reply (provider unrecorded)',
     );
-    expect(offers()).toContain('Authorize Operation Lullaby');
+    expect(offers()).toContain('Start Operation Lullaby');
 
     // Switching to Day mode hides the stored night lullaby offer without needing a new message.
     render({ nightMode: false });
-    expect(offers()).not.toContain('Authorize Operation Lullaby');
+    expect(offers()).not.toContain('Start Operation Lullaby');
 
     // An empty conversation greets with daytime words in day mode.
     chat.render(history([], { nightMode: false }));
@@ -1397,7 +1397,7 @@ describe('M3 steward regression guards', () => {
       model({ acuteCrisis: true, dashboard: { ...step8Dashboard, coachHistory: [crisisTurn] } }),
     );
     expect(findAll(bar.element, 'button').map((b) => b.textContent)).not.toContain(
-      'Authorize Operation Lullaby',
+      'Start Operation Lullaby',
     );
 
     const feedback: CheckInFeedback = {

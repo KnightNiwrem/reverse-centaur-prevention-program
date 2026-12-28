@@ -21,11 +21,7 @@ export function createDepositSlip(
   const inboxLink = button('Open Morning Inbox', (trigger) => openInbox(trigger), {
     class: 'link-button',
   });
-  const nightClosure = el(
-    'p',
-    { class: 'slip-closure' },
-    'Locked until daylight — close your eyes.',
-  );
+  const nightClosure = el('p', { class: 'slip-closure' }, 'You can come back to this later.');
   const element = el(
     'article',
     { class: 'deposit-slip', tabindex: -1 },
@@ -49,7 +45,7 @@ export function createDepositSlip(
       eyebrow.textContent =
         !distressed && dashboard.profile.playfulMode
           ? 'Ministry of Unnecessary Midnight Startups'
-          : 'Parked for morning';
+          : 'Saved for morning';
       title.textContent = idea.title;
       essence.textContent = idea.essence;
       firstStep.textContent = idea.morningNextStep;

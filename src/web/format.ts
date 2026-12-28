@@ -29,7 +29,7 @@ export const QUALITY_LABELS: ReadonlyArray<{ quality: number; label: string }> =
   { quality: 2, label: 'Poor' },
   { quality: 3, label: 'Okay' },
   { quality: 4, label: 'Good' },
-  { quality: 5, label: 'Restorative' },
+  { quality: 5, label: 'Great' },
 ];
 
 export const MEMORY_CATEGORY_LABELS: Record<AgentMemory['category'], string> = {

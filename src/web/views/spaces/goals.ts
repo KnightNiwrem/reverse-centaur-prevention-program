@@ -50,7 +50,7 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
       'label',
       { class: 'checkbox' },
       festiveSweater,
-      el('span', {}, 'Festive sweater: seasonal knitwear for your avatar by day'),
+      el('span', {}, 'Festive sweater — adds holiday knitwear to your avatar during the day'),
     ),
     el('div', { class: 'actions' }, submit),
     status.element,
@@ -89,9 +89,9 @@ export function createGoalsSpace(dependencies: GoalsDependencies): GoalsSpace {
     }
     const { profile } = model.dashboard;
     intro.textContent = profile.onboarded
-      ? 'Changes apply to future check-ins. Past nights keep the goal and timezone they had.'
-      : 'Set a sleep goal so the stablekeeper knows what a good night looks like for you.';
-    submit.textContent = profile.onboarded ? 'Save settings' : 'Open my stable';
+      ? 'Changes apply to future check-ins. Past nights keep the goal and time zone they were logged with.'
+      : 'Set your sleep target and bedtime window so the coach knows what a good night looks like for you.';
+    submit.textContent = profile.onboarded ? 'Save settings' : 'Save sleep goal';
     fields.fill(profile);
     if (!routineEdited) {
       routineNotes.value = profile.routineNotes;

@@ -22,14 +22,10 @@ export function createGoalFields() {
   const playfulMode = el('input', { type: 'checkbox' });
 
   const fields = {
-    displayName: field(
-      'What should the stablekeeper call you?',
-      displayName,
-      'A nickname is fine.',
-    ),
-    timezone: field('Timezone', timezone, 'Detected from your browser. Edit if it is wrong.'),
-    goalHours: field('Sleep goal: hours', goalHours),
-    goalRemainder: field('and minutes', goalMinutes),
+    displayName: field('Name (optional)', displayName),
+    timezone: field('Time zone', timezone, 'Detected automatically. Change if needed.'),
+    goalHours: field('Sleep goal (hours)', goalHours),
+    goalRemainder: field('Minutes', goalMinutes),
     bedtimeStart: field('Bedtime', bedtimeStart),
     bedtimeEnd: field('Wake time', bedtimeEnd),
   };
@@ -78,7 +74,7 @@ export function createGoalFields() {
         'label',
         { class: 'checkbox' },
         playfulMode,
-        el('span', {}, 'Playful mode: horse jokes and the occasional Chief Safety Mare'),
+        el('span', {}, 'Playful mode: AI jokes and the odd Chief Safety Mare'),
       ),
     },
     /** Shows the saved profile, overlaid with what the coach heard, in every untouched field. */
@@ -110,7 +106,7 @@ export function createGoalFields() {
         valid = false;
       };
       if (!isValidTimeZone(timezone.value.trim())) {
-        reject('timezone', 'Use an IANA timezone such as Asia/Singapore or Europe/London.');
+        reject('timezone', 'Enter a valid time zone like America/New_York or Asia/Singapore.');
       }
       if (goal === null || goal === 0) {
         reject('goalHours', 'Enter a goal between 1 minute and 24 hours.');

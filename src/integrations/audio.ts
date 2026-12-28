@@ -75,7 +75,7 @@ export class LullabyService {
         audioUrl: null,
         audioSource: 'text_only',
         durationSeconds: 0,
-        rightsNote: 'Original Stablekeeper verses.',
+        rightsNote: 'Original lullaby lyrics.',
       };
     if (isDemo)
       return {
@@ -83,7 +83,7 @@ export class LullabyService {
         audioUrl: '/demo-lullaby.mp3',
         audioSource: 'demo_audio',
         durationSeconds: 28,
-        rightsNote: 'Pre-prepared Speechify demo narration of original Stablekeeper verses.',
+        rightsNote: 'Pre-recorded Speechify demo narration of original lyrics.',
       };
     const track = await this.track();
     return {
@@ -92,7 +92,7 @@ export class LullabyService {
       audioUrl: `/api/audio/${track.id}`,
       audioSource: 'speechify_tts',
       durationSeconds: 32,
-      rightsNote: 'Original Stablekeeper verses narrated via Speechify TTS.',
+      rightsNote: 'Original lyrics narrated via Speechify.',
     };
   }
 }

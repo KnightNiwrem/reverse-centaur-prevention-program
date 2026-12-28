@@ -19,7 +19,7 @@ export function createCheckInReceipt(
   const portrait = el('div', { class: 'receipt-portrait' });
   const notes = [
     unchanged
-      ? el('p', { class: 'hint' }, 'Already logged exactly like that. Nothing changed.')
+      ? el('p', { class: 'hint' }, 'Already logged with those exact details — nothing changed.')
       : null,
     editedEarlierNight && !unchanged && avatar.lastReportDate
       ? earlierNightNotice(report.localDate, avatar.lastReportDate, avatar.scoreHundredths)

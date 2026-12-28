@@ -13,7 +13,11 @@ interface InboxDependencies {
 
 /** Parked ideas, to review in daylight. */
 export function createInboxSpace(dependencies: InboxDependencies): View {
-  const nightBanner = el('p', { class: 'calm-banner' }, 'Resting until daylight');
+  const nightBanner = el(
+    'p',
+    { class: 'calm-banner' },
+    'Saved for morning — no midnight brainstorming.',
+  );
   const status = statusLine();
   const heading = el('h3', { tabindex: -1 });
   const activeList = el('ul', { class: 'entry-list' });
@@ -93,7 +97,7 @@ export function createInboxSpace(dependencies: InboxDependencies): View {
       ),
       el('p', {}, idea.essence),
       el('p', { class: 'next-step' }, el('strong', {}, 'First step: '), idea.morningNextStep),
-      el('p', { class: 'metric hint' }, `Captured ${idea.capturedLocalTime}`),
+      el('p', { class: 'metric hint' }, `Saved at ${idea.capturedLocalTime}`),
       el(
         'div',
         { class: 'actions' },
@@ -102,7 +106,7 @@ export function createInboxSpace(dependencies: InboxDependencies): View {
             class: 'button button-row',
             'aria-label': `Discuss in chat: ${idea.title}`,
           }),
-        idea.status === 'inbox' && statusButton(idea, 'reviewed', 'Mark Reviewed'),
+        idea.status === 'inbox' && statusButton(idea, 'reviewed', 'Mark reviewed'),
         idea.status !== 'done' && statusButton(idea, 'done', 'Done'),
         button(
           'Delete',
@@ -129,11 +133,11 @@ export function createInboxSpace(dependencies: InboxDependencies): View {
     rendered = state;
     const active = dashboard.ideas.filter((idea) => idea.status !== 'done');
     const done = dashboard.ideas.filter((idea) => idea.status === 'done');
-    heading.textContent = `Waiting for daylight (${active.length})`;
+    heading.textContent = `Saved for morning (${active.length})`;
     activeList.replaceChildren(
       ...(active.length > 0
         ? active.map((idea) => entry(idea, canDiscuss))
-        : [el('li', { class: 'empty' }, 'The inbox is empty. The stable is quiet.')]),
+        : [el('li', { class: 'empty' }, 'No active ideas.')]),
     );
     doneSummary.textContent = `Done (${done.length})`;
     doneDisclosure.hidden = done.length === 0;

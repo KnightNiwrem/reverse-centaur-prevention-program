@@ -82,7 +82,7 @@ describe('first visit', () => {
   test('greets in the conversation, with both centaurs and a route to the goal widget', async () => {
     const workspace = await start({ profile: null });
     const welcome = workspace.one('welcome');
-    expect(welcome.textContent).toContain('Sleep decides which half of you is horse.');
+    expect(welcome.textContent).toContain('I’m an AI. Stop using AI and go to sleep.');
     expect(findByClass(welcome, 'comparison-portrait')).toHaveLength(2);
     expect(absent(workspace, 'widget')).toBe(true);
 
@@ -149,7 +149,7 @@ describe('saved spaces', () => {
     await submit(workspace.one('park-slot'));
 
     expect(workspace.writes()).toEqual(['/api/ideas']);
-    expect(inbox.textContent).toContain('Waiting for daylight (1)');
+    expect(inbox.textContent).toContain('Saved for morning (1)');
     expect(findByClass(workspace.nav('inbox'), 'nav-meta')[0].textContent).toBe('1');
 
     await press(inbox, 'Discuss in chat');
@@ -242,9 +242,9 @@ describe('fast paths', () => {
     workspace.sent.length = 0;
     await press(workspace.one('composer-chips'), 'Sleep research');
     const research = workspace.one('research-widget');
-    await press(research, 'racing thoughts at bedtime');
+    await press(research, 'Racing thoughts at bedtime');
     await submit(research);
-    expect(workspace.one('research-card').textContent).toContain('Field notes');
+    expect(workspace.one('research-card').textContent).toContain('Sleep research');
     expect(absent(workspace, 'research-widget')).toBe(true);
 
     await press(workspace.one('tools-menu-panel'), 'Bedtime reading');
@@ -275,7 +275,7 @@ describe('forms the coach offers', () => {
     await workspace.say('I slept seven and a half hours and feel rested.');
 
     const widget = workspace.one('check-in-widget');
-    expect(workspace.one('prefilled-badge').textContent).toBe('Prefilled from what you said');
+    expect(workspace.one('prefilled-badge').textContent).toBe('Filled from chat');
     expect(workspace.one('prefilled-badge').hidden).toBe(false);
     expect([textInput(widget, '24').value, textInput(widget, '59').value]).toEqual(['7', '30']);
     expect(findByClass(workspace.root, 'check-in-receipt')).toHaveLength(0);
@@ -455,7 +455,7 @@ describe('demo tour', () => {
         expect(findAll(workspace.one('space-header'), 'h2')[0].textContent).toBe('Morning Inbox');
       }
       if (step === 7) {
-        await press(demo, 'See it below');
+        await press(demo, 'Jump to chat');
         expect(document.activeElement).toBe(workspace.one('mare-cameo') as never);
       }
       if (step < 8) {
@@ -473,7 +473,7 @@ describe('demo tour', () => {
     await press(demo, 'Exit demo');
     expect(workspace.one('demo-launch').textContent).toBe('Demo tour');
     expect(present()).toEqual([]);
-    expect(workspace.one('stable-sidebar').textContent).toContain("Sam's stall");
+    expect(workspace.one('stable-sidebar').textContent).toContain('Sam’s avatar');
     expect(findByClass(workspace.one('chat'), 'chat-turn')).toHaveLength(1);
   });
 });

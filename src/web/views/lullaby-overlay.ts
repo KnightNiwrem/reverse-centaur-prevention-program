@@ -139,11 +139,11 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
         'div',
         { class: 'lullaby-consent' },
         title,
-        el('p', {}, 'Play soft lullaby audio (35% volume) or quiet text only?'),
+        el('p', {}, 'Listen softly, or just read?'),
         el(
           'div',
           { class: 'actions' },
-          button('Begin with soft audio', () => void begin(true), {
+          button('Play softly', () => void begin(true), {
             class: 'button button-primary',
           }),
           button('Quiet text only', () => void begin(false)),
@@ -171,7 +171,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
         class: 'button button-primary',
       });
     }
-    const title = el('h2', { tabindex: -1 }, 'No lullaby yet');
+    const title = el('h2', { tabindex: -1 }, 'Couldn’t start Operation Lullaby');
     const narrationFailed = error.code.startsWith('speechify_');
     showPhase(
       'failed',
@@ -190,14 +190,14 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
           el(
             'details',
             { class: 'hint' },
-            el('summary', {}, 'What happened'),
+            el('summary', {}, 'Technical details'),
             el('p', {}, error.message),
           ),
         el(
           'div',
           { class: 'actions' },
           recovery,
-          button('Dismiss', close, { class: 'button button-quiet' }),
+          button('Close', close, { class: 'button button-quiet' }),
         ),
       ),
     );
@@ -207,7 +207,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
   async function begin(includeAudio: boolean): Promise<void> {
     session += 1;
     const thisSession = session;
-    const waiting = el('p', { role: 'status' }, 'Dimming the lantern…');
+    const waiting = el('p', { role: 'status' }, 'Preparing lullaby…');
     showPhase(
       'playing',
       ...playingLayout([waiting], el('div', { class: 'lullaby-controls' }, stopButton())),
@@ -278,7 +278,7 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
 
     function continueWithoutAudio(reason: string): void {
       releaseAudio();
-      notice.textContent = `${reason} The words work just as well.`;
+      notice.textContent = `${reason} You can still read along quietly.`;
     }
 
     if (includeAudio && lullaby.audioUrl && isTrustedAudioPath(lullaby.audioUrl)) {
@@ -297,17 +297,17 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
       });
       player.addEventListener('error', () => {
         if (audio === player) {
-          continueWithoutAudio('The audio would not load.');
+          continueWithoutAudio('Couldn’t load the audio.');
         }
       });
       player.play().catch(() => {
         // Autoplay rules may refuse; a session closed meanwhile has already let go of the player.
         if (audio === player) {
-          continueWithoutAudio('Your browser kept the audio off.');
+          continueWithoutAudio('Audio couldn’t start.');
         }
       });
     } else if (includeAudio) {
-      continueWithoutAudio('No audio is available tonight.');
+      continueWithoutAudio('Audio isn’t available right now.');
     }
 
     const startedAt = clock.now();
@@ -335,8 +335,8 @@ export function createLullabyOverlay(dependencies: LullabyDependencies): Lullaby
       audio.volume = 0;
     }
     endPlayback();
-    const goodnight = el('h2', { tabindex: -1 }, 'The stable is dark. Goodnight.');
-    showPhase('settled', goodnight, button('Return to stable', close, { class: 'link-button' }));
+    const goodnight = el('h2', { tabindex: -1 }, 'Lights out. Goodnight.');
+    showPhase('settled', goodnight, button('Close', close, { class: 'link-button' }));
     goodnight.focus();
   }
 

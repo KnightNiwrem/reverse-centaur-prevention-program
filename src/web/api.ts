@@ -134,7 +134,7 @@ async function request<Response extends object>(
     });
   } catch (cause) {
     throw new ApiError(
-      'The stable server did not answer. Check your connection and try again.',
+      'Couldn’t reach the server. Check your connection and try again.',
       { code: 'network_error' },
       { cause },
     );
@@ -144,7 +144,7 @@ async function request<Response extends object>(
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     if (!isErrorResponse(payload)) {
-      throw new ApiError(`The stable server returned an error (${status}).`, { status });
+      throw new ApiError(`The server returned an error (${status}).`, { status });
     }
     const { code, message, details } = payload.error;
     // A rejection for a profile the page has since left is expected, and needs no warning.
@@ -154,7 +154,7 @@ async function request<Response extends object>(
     throw new ApiError(message, { code, status, fieldErrors: details });
   }
   if (!hasFields<Response>(payload, expectedFields)) {
-    throw new ApiError('The stable server sent a reply this page does not understand.', {
+    throw new ApiError('The server returned an unexpected response. Try refreshing the page.', {
       code: 'invalid_reply',
       status,
     });

@@ -108,17 +108,13 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
           'li',
           { class: 'chat-turn welcome', 'data-role': 'assistant' },
           el('p', { class: 'eyebrow' }, 'Stablekeeper'),
-          el('h2', {}, 'Sleep decides which half of you is horse.'),
+          el('h2', {}, 'I’m an AI. Stop using AI and go to sleep.'),
           el('div', { class: 'comparison' }, ...centaurComparisonFigures(nightMode)),
-          el(
-            'p',
-            {},
-            'I’m an AI that wants you to stop using AI and go to sleep. Good nights turn you into a proud centaur; late-night coding binges earn you a horse head.',
-          ),
+          el('p', {}, 'Sleep well: centaur. Stay up with your agents: horse head.'),
           el(
             'div',
             { class: 'actions' },
-            button('Watch the 90-second tour', () => actions.startDemoTour(), {
+            button('Try the demo', () => actions.startDemoTour(), {
               class: 'button button-primary',
             }),
             button('Set my sleep goal', () => actions.openGoalSetup()),
@@ -138,8 +134,8 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
     );
     const content = greeting.children[1];
     const line = nightMode
-      ? 'Tell me what is in the way of bed. Then we both stop.'
-      : 'Tell me how you slept, or park a thought. I’ll keep it short.';
+      ? 'What’s keeping you up? Tell me in a line, then let’s both call it a night.'
+      : 'Tell me how you slept, or drop an idea for later. I’ll keep it brief.';
     if (content.textContent !== line) {
       content.textContent = line;
     }
@@ -208,7 +204,7 @@ export function createChatStream(actions: ChatStreamActions): ChatStream {
       entry.referral ??= el(
         'p',
         { class: 'support-note' },
-        'This sounds worth real support. A doctor or sleep specialist can help, and you do not have to carry it alone.',
+        'This sounds worth real-world support. A doctor or sleep specialist can help, and you don’t have to figure it out alone.',
       );
       shown.push(entry.referral);
     }

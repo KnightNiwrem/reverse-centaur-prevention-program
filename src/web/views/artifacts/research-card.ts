@@ -6,7 +6,7 @@ function citationEntry(citation: ExaCitation): HTMLElement {
   const provenance = [
     citation.domain,
     citation.publishedDate,
-    citation.isReputableSource ? 'recognised health source' : 'unverified source',
+    citation.isReputableSource ? 'reputable health source' : 'unverified source',
   ];
   return el(
     'li',
@@ -37,10 +37,10 @@ export function createResearchCard(result: ExaResearchResult): ResearchCard {
     'article',
     { class: 'research-card', tabindex: -1 },
     cameoSlot,
-    el('p', { class: 'eyebrow' }, 'Field notes'),
+    el('p', { class: 'eyebrow' }, 'Sleep research'),
     result.fallbackNotice ? el('p', { class: 'notice' }, result.fallbackNotice) : null,
     el('p', {}, result.evidenceSummary),
-    el('p', { class: 'hint' }, el('strong', {}, 'Uncertainty: '), result.uncertaintyNote),
+    el('p', { class: 'hint' }, el('strong', {}, 'Keep in mind: '), result.uncertaintyNote),
     result.professionalHelpNote
       ? el('p', { class: 'support-note' }, result.professionalHelpNote)
       : null,

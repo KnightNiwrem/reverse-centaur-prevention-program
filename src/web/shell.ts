@@ -57,7 +57,7 @@ export function createShell(parts: ShellParts): Shell {
   let spaceOpener: HTMLElement | null = null;
 
   const scrim = el('div', { class: 'sidebar-scrim', hidden: true });
-  const chat = el('section', { class: 'chat', 'aria-label': 'Chat with the stablekeeper' });
+  const chat = el('section', { class: 'chat', 'aria-label': 'Chat with Stablekeeper' });
   const spaceBack = button('', () => goTo('chat'), { class: 'button button-quiet space-back' });
   const spaceTitle = el('h2', { id: 'space-title', tabindex: -1 });
   const spaceBody = el('div', { class: 'space-body' });

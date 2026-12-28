@@ -21,22 +21,22 @@ const cameos = {
     id: 'bedtime',
     dossierLabel: 'Office of Pillow Safety',
     mareLine:
-      "I'm sorry, but I cannot assist with rendering a human unconscious; that raises grave safety concerns.",
-    stablekeeperOverrule: 'Overruled. We’re just dimming the lantern.',
+      "I'm sorry, but I cannot assist with falling asleep. Rendering a human unconscious raises serious safety concerns.",
+    stablekeeperOverrule: 'Overruled. Going to bed is allowed.',
   },
   alignment: {
     id: 'alignment',
     dossierLabel: 'Italian countryside · Bedtime alignment audit',
     mareLine:
-      'I’ve studied your facial expression from my stable in the Italian countryside. One eyebrow is still at work.',
-    stablekeeperOverrule: 'Audit closed. Both eyebrows may rest.',
+      'Having studied your expression from my stable in the Italian countryside, I have serious concerns about your alignment with bedtime.',
+    stablekeeperOverrule: 'Close the laptop and you’re aligned.',
   },
   scaling: {
     id: 'scaling',
     dossierLabel: 'Responsible Horsepower Scaling Policy',
     mareLine:
-      'I’ve consulted the Responsible Horsepower Scaling Policy. This many agents will require a larger paddock.',
-    stablekeeperOverrule: 'No expansion tonight. The paddock is closed.',
+      'I’ve consulted the Responsible Horsepower Scaling Policy. Running this many agents past midnight exceeds safe compute thresholds.',
+    stablekeeperOverrule: 'Nobody is scaling anything. Your shift is over.',
   },
 } satisfies Record<string, MareCameo>;
 
